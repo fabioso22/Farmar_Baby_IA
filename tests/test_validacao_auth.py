@@ -79,10 +79,19 @@ def test_login_com_email_valido_consulta_banco(monkeypatch):
         "email": "ana@example.com",
         "tipo": "gestante",
     }
-    monkeypatch.setattr(login.banco, "validar_login", lambda *args: usuario)
+    chamadas_banco = []
+
+    def validar_login(*args):
+        chamadas_banco.append(args)
+        return usuario
+
+    monkeypatch.setattr(login.banco, "validar_login", validar_login)
 
     tela.validar_login()
 
+    assert chamadas_banco == [
+        ("ana@example.com", "senha-forte-123", "gestante")
+    ]
     assert tela.master.paineis_abertos == [("gestante", usuario)]
 
 
@@ -94,11 +103,47 @@ def test_login_encaminha_usuario_profissional_ao_painel(monkeypatch):
         "email": "dra@example.com",
         "tipo": "profissional",
     }
-    monkeypatch.setattr(login.banco, "validar_login", lambda *args: usuario)
+    chamadas_banco = []
+
+    def validar_login(*args):
+        chamadas_banco.append(args)
+        return usuario
+
+    monkeypatch.setattr(login.banco, "validar_login", validar_login)
 
     tela.validar_login()
 
+    assert chamadas_banco == [
+        ("dra@example.com", "senha-forte-123", "profissional")
+    ]
     assert tela.master.paineis_abertos == [("profissional", usuario)]
+
+
+def test_login_mostra_erro_amigavel_sem_expor_detalhe_banco(monkeypatch):
+    tela = _tela_login("dra@example.com", "senha-forte-123")
+    tela.perfil_selecionado = Campo("Profissional")
+    erros = []
+
+    def falhar_login(*args):
+        del args
+        raise login.banco.ErroBanco("detalhe técnico interno")
+
+    monkeypatch.setattr(login.banco, "validar_login", falhar_login)
+    monkeypatch.setattr(
+        login.messagebox,
+        "showerror",
+        lambda *args: erros.append(args),
+    )
+
+    tela.validar_login()
+
+    assert erros == [
+        (
+            "Falha no acesso",
+            "Não foi possível acessar os dados. Tente novamente.",
+        )
+    ]
+    assert tela.master.paineis_abertos == []
 
 
 def _tela_cadastro():

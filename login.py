@@ -201,8 +201,11 @@ class TelaLogin:
         # Confere no banco de dados (e-mail, senha e perfil escolhido)
         try:
             usuario = banco.validar_login(email, senha_digitada, tipo_perfil)
-        except banco.ErroBanco as erro:
-            messagebox.showerror("Falha no acesso", str(erro))
+        except banco.ErroBanco:
+            messagebox.showerror(
+                "Falha no acesso",
+                "Não foi possível acessar os dados. Tente novamente.",
+            )
             return
 
         if usuario is None:

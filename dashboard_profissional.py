@@ -1,15 +1,18 @@
-import re
+import logging
 from datetime import date, datetime
 
 import customtkinter as ctk
 from tkinter import messagebox
+import mysql.connector
 
-import banco
-import dados_locais
+from config_database import DatabaseConnectionError
+from repositorio_clinico import ErroPersistenciaClinica, RepositorioClinico
 from ui_components import IconEntry, Sidebar, aplicar_mascara_digitos
 
 
 class TelaDashboardProfissional:
+    logger = logging.getLogger(__name__)
+
     COR_MENU = "#f8eaf0"
     COR_MENU_HOVER = "#fbe7ef"
     COR_ATIVO = "#d7658a"
@@ -25,68 +28,17 @@ class TelaDashboardProfissional:
     COR_OK_FUNDO = "#f0fff4"
     COR_SEM_DADOS = "#718096"
     COR_SEM_DADOS_FUNDO = "#edf2f7"
-    COR_DEMO = "#975a16"
-    COR_DEMO_FUNDO = "#fffaf0"
-
-    # Limites usados apenas para sinalizar dados registrados no sistema.
-    # Eles não substituem avaliação clínica nem orientação profissional.
-    LIMITE_PA_SISTOLICA = 140
-    LIMITE_PA_DIASTOLICA = 90
-    LIMITE_BPM = 100
-    LIMITE_SPO2 = 95
-    LIMITE_FEBRE = 37.8
-
-    # Pacientes fictícias usadas somente quando ainda não há gestantes cadastradas.
-    # pa_sis/pa_dia = pressão arterial, bpm = batimentos, spo2 = oxigênio (%), temp = temperatura (°C).
-    PACIENTES_DEMO = [
-        {"nome": "Ana Souza", "semanas": 24, "consulta": "22/10 14:00", "bpm": 78, "pa_sis": 110, "pa_dia": 70, "spo2": 98, "temp": 36.6},
-        {"nome": "Beatriz Lima", "semanas": 32, "consulta": "Hoje 09:30", "bpm": 84, "pa_sis": 145, "pa_dia": 95, "spo2": 97, "temp": 36.8},
-        {"nome": "Carla Mendes", "semanas": 12, "consulta": "24/10 11:00", "bpm": 72, "pa_sis": 105, "pa_dia": 65, "spo2": 99, "temp": 36.5},
-        {"nome": "Daniela Rocha", "semanas": 36, "consulta": "Hoje 14:00", "bpm": 118, "pa_sis": 120, "pa_dia": 80, "spo2": 96, "temp": 36.9},
-        {"nome": "Elisa Ferreira", "semanas": 28, "consulta": "Hoje 16:30", "bpm": 80, "pa_sis": 115, "pa_dia": 75, "spo2": 98, "temp": 36.7},
-        {"nome": "Fernanda Alves", "semanas": 20, "consulta": "27/10 08:00", "bpm": 76, "pa_sis": 108, "pa_dia": 68, "spo2": 98, "temp": 36.6},
-    ]
-
     def __init__(self, master, usuario=None):
         self.master = master
         self.usuario = usuario
         self.prioridade_selecionada = "Todas"
-
-        # Usa os cadastros reais sempre que houver gestantes no banco.
-        # Se ainda não houver nenhuma, mantém a demonstração que já existia.
-        try:
-            usuarios_cadastrados = banco.listar_usuarios("gestante")
-        except banco.ErroBanco as erro:
-            messagebox.showerror("Falha ao carregar pacientes", str(erro))
-            usuarios_cadastrados = None
-        self.modo_demo = usuarios_cadastrados is not None and not usuarios_cadastrados
-
-        try:
-            if usuarios_cadastrados is None:
-                self.PACIENTES = []
-            elif self.modo_demo:
-                self.PACIENTES = [
-                    paciente.copy()
-                    for paciente in self.PACIENTES_DEMO
-                ]
-            else:
-                self.PACIENTES = [
-                    self._normalizar_paciente(usuario)
-                    for usuario in usuarios_cadastrados
-                ]
-        except (OSError, ValueError) as erro:
-            messagebox.showerror("Falha ao carregar dados clínicos", str(erro))
-            self.PACIENTES = []
-            self.modo_demo = False
-
-        try:
-            self.consultas_locais = dados_locais.listar_consultas()
-            self.alertas_resolvidos = dados_locais.listar_alertas_resolvidos()
-        except (OSError, ValueError) as erro:
-            messagebox.showerror("Falha ao carregar dados locais", str(erro))
-            self.consultas_locais = []
-            self.alertas_resolvidos = []
-
+        self.repositorio = RepositorioClinico()
+        self.PACIENTES = []
+        self.consultas = []
+        self.alertas = []
+        self.locais = []
+        self.erro_dados = None
+        self.carregar_dados_mysql()
         self.preparar_pacientes()
 
         # Container principal
@@ -152,148 +104,113 @@ class TelaDashboardProfissional:
 
         self.mudar_aba("pacientes")
 
-    @staticmethod
-    def _normalizar_paciente(usuario):
-        """Converte o cadastro do banco para o formato usado pelo painel."""
-        paciente = {
-            "id": usuario.get("id"),
-            "nome": usuario.get("nome", "Paciente sem nome"),
-            "email": usuario.get("email", ""),
-            "telefone": usuario.get("telefone", ""),
-            "data_nasc": usuario.get("data_nasc", ""),
-
-            # Estes campos ainda não são solicitados no cadastro atual.
-            # Não inventamos semanas, consultas nem medições para pacientes reais.
-            "semanas": None,
-            "consulta": "Não agendada",
-            "bpm": None,
-            "pa_sis": None,
-            "pa_dia": None,
-            "spo2": None,
-            "temp": None,
-        }
-        email = paciente["email"]
-        if email:
-            registros = dados_locais.listar_registros(email)
-            if registros:
-                registro = registros[-1]
-                paciente["registro_clinico"] = registro
-                paciente["semanas"] = registro.get("semana")
-                paciente["peso"] = registro.get("peso")
-                paciente["pressao"] = registro.get("pressao")
-                paciente["consulta"] = TelaDashboardProfissional.formatar_data(
-                    registro.get("proxima_consulta", "")
-                )
-                correspondencia = re.fullmatch(
-                    r"(\d{2,3})/(\d{2,3})",
-                    registro.get("pressao", ""),
-                )
-                if correspondencia:
-                    paciente["pa_sis"] = int(correspondencia.group(1))
-                    paciente["pa_dia"] = int(correspondencia.group(2))
-        paciente["observacoes"] = (
-            dados_locais.obter_observacoes(email) if email else ""
+    def id_profissional(self):
+        if not isinstance(self.usuario, dict):
+            return None
+        profissional_id = self.usuario.get("id")
+        return (
+            profissional_id
+            if isinstance(profissional_id, int) and profissional_id > 0
+            else None
         )
-        return paciente
+
+    def carregar_dados_mysql(self):
+        profissional_id = self.id_profissional()
+        if profissional_id is None:
+            return
+        try:
+            self.PACIENTES = self.repositorio.listar_pacientes_profissional(
+                profissional_id
+            )
+            self.consultas = self.repositorio.listar_consultas_profissional(
+                profissional_id
+            )
+            self.alertas = self.repositorio.listar_alertas_profissional(
+                profissional_id
+            )
+            self.locais = self.repositorio.listar_locais()
+            self.erro_dados = None
+        except (DatabaseConnectionError, mysql.connector.Error) as erro:
+            self.logger.error(
+                "Falha ao carregar painel profissional: tipo=%s mysql_errno=%s "
+                "sqlstate=%s",
+                type(erro).__name__,
+                getattr(erro, "errno", None),
+                getattr(erro, "sqlstate", None),
+            )
+            self.erro_dados = (
+                "Não foi possível carregar os dados do MySQL. "
+                "Verifique a conexão e tente novamente."
+            )
+            self.PACIENTES = []
+            self.consultas = []
+            self.alertas = []
+            self.locais = []
 
     @staticmethod
     def formatar_data(data_iso):
+        if isinstance(data_iso, datetime):
+            return data_iso.strftime("%d/%m/%Y")
+        if isinstance(data_iso, date):
+            return data_iso.strftime("%d/%m/%Y")
+        if data_iso is None:
+            return "Não agendada"
         try:
-            return datetime.strptime(data_iso, "%Y-%m-%d").strftime("%d/%m/%Y")
+            return datetime.strptime(
+                str(data_iso)[:10],
+                "%Y-%m-%d",
+            ).strftime("%d/%m/%Y")
         except ValueError:
-            return data_iso or "Não agendada"
+            return str(data_iso)
 
-    def avaliar_paciente(self, paciente):
-        """Avalia os dados disponíveis e devolve motivos de alerta."""
-        campos_vitais = (
-            "pa_sis",
-            "pa_dia",
-            "bpm",
-            "spo2",
-            "temp",
-        )
-
-        # Sem um conjunto completo de medições, não declarar
-        # paciente normal ou em alerta.
-        if any(
-            paciente.get(campo) is None
-            for campo in campos_vitais
-        ):
-            return []
-
-        motivos = []
-
-        if (
-            paciente["pa_sis"] >= self.LIMITE_PA_SISTOLICA
-            or paciente["pa_dia"] >= self.LIMITE_PA_DIASTOLICA
-        ):
-            motivos.append(
-                f'Pressão arterial elevada: '
-                f'{paciente["pa_sis"]}/{paciente["pa_dia"]} mmHg'
+    @staticmethod
+    def formatar_data_hora(valor):
+        if isinstance(valor, datetime):
+            return valor.strftime("%d/%m/%Y às %H:%M")
+        if isinstance(valor, date):
+            return valor.strftime("%d/%m/%Y")
+        if valor is None:
+            return "Data não informada"
+        try:
+            return datetime.fromisoformat(str(valor)).strftime(
+                "%d/%m/%Y às %H:%M"
             )
-
-        if paciente["bpm"] > self.LIMITE_BPM:
-            motivos.append(
-                f'Frequência cardíaca alta: {paciente["bpm"]} bpm'
-            )
-
-        if paciente["spo2"] < self.LIMITE_SPO2:
-            motivos.append(
-                f'Oxigenação baixa: {paciente["spo2"]}%'
-            )
-
-        if paciente["temp"] >= self.LIMITE_FEBRE:
-            temperatura = str(
-                paciente["temp"]
-            ).replace(".", ",")
-
-            motivos.append(
-                f"Temperatura elevada: {temperatura} °C"
-            )
-
-        return motivos
+        except ValueError:
+            return str(valor)
 
     def preparar_pacientes(self):
-        """Define status sem tratar ausência de medições como normalidade."""
-        campos_vitais = (
-            "pa_sis",
-            "pa_dia",
-            "bpm",
-            "spo2",
-            "temp",
-        )
-
+        """Relaciona pacientes a alertas persistidos, sem inferência clínica."""
+        alertas_por_paciente = {}
+        for alerta in self.alertas:
+            alertas_por_paciente.setdefault(
+                alerta["paciente_id"],
+                [],
+            ).append(alerta.get("descricao", "Alerta sem descrição"))
         for paciente in self.PACIENTES:
-            tem_medicoes = all(
-                paciente.get(campo) is not None
-                for campo in campos_vitais
-            )
-
-            if not tem_medicoes:
-                paciente["status"] = "Sem dados"
-                paciente["motivo"] = (
-                    "Ainda não há sinais vitais registrados."
-                )
-                continue
-
-            motivos = self.avaliar_paciente(paciente)
+            motivos = alertas_por_paciente.get(paciente["id"], [])
+            tem_sinais = paciente.get("sinais_registrados_em") is not None
             paciente["status"] = (
-                "Alerta" if motivos else "Normal"
+                "Alerta ativo"
+                if motivos
+                else "Sem alerta registrado"
+                if tem_sinais
+                else "Sem dados clínicos"
             )
             paciente["motivo"] = "; ".join(motivos)
 
     @staticmethod
     def texto_semanas(paciente):
-        semanas = paciente.get("semanas")
-
-        if semanas is None:
-            return "Semanas não informadas"
-
-        return f"{semanas} semanas"
+        return (
+            "Gestação cadastrada"
+            if paciente.get("gestacao_id") is not None
+            else "Sem dados de gestação"
+        )
 
     @staticmethod
     def texto_consulta(paciente):
-        return paciente.get("consulta") or "Não agendada"
+        return TelaDashboardProfissional.formatar_data(
+            paciente.get("proxima_consulta")
+        )
 
     # --- NAVEGAÇÃO ---
     def criar_botao_menu(self, texto, nome_aba):
@@ -343,18 +260,18 @@ class TelaDashboardProfissional:
         )
 
     def mostrar_aviso_demo(self):
-        """Identifica visualmente os dados fictícios quando o painel está em demonstração."""
-        if not self.modo_demo:
+        """Informa falhas e o limite de acesso definido pelos vínculos existentes."""
+        if self.erro_dados is None and self.id_profissional() is not None:
             return
 
+        texto = self.erro_dados or (
+            "Entre em uma conta profissional para consultar registros autorizados."
+        )
         ctk.CTkLabel(
             self.painel_conteudo,
-            text=(
-                "MODO DEMONSTRAÇÃO: pacientes, consultas "
-                "e sinais vitais abaixo são fictícios."
-            ),
-            fg_color=self.COR_DEMO_FUNDO,
-            text_color=self.COR_DEMO,
+            text=texto,
+            fg_color="#fff8ed" if self.erro_dados else self.COR_SEM_DADOS_FUNDO,
+            text_color=self.COR_ALERTA if self.erro_dados else self.COR_SEM_DADOS,
             corner_radius=8,
             font=("Arial", 11, "bold"),
             wraplength=850,
@@ -376,16 +293,11 @@ class TelaDashboardProfissional:
         )
 
     def criar_selo_status(self, pai, status):
-        """Selo visual para alerta, normalidade ou ausência de medições."""
-        if status == "Alerta":
+        """Selo para estado registrado, sem inferir normalidade clínica."""
+        if status == "Alerta ativo":
             fundo, texto = (
                 self.COR_ALERTA_FUNDO,
                 self.COR_ALERTA,
-            )
-        elif status == "Normal":
-            fundo, texto = (
-                self.COR_OK_FUNDO,
-                self.COR_OK,
             )
         else:
             fundo, texto = (
@@ -415,13 +327,15 @@ class TelaDashboardProfissional:
         total = len(self.PACIENTES)
 
         em_alerta = sum(
-            1 for paciente in self.PACIENTES
-            if paciente["status"] == "Alerta"
+            1
+            for paciente in self.PACIENTES
+            if paciente["status"] == "Alerta ativo"
         )
-
         consultas_hoje = sum(
-            1 for paciente in self.PACIENTES
-            if self.texto_consulta(paciente).startswith("Hoje")
+            1
+            for consulta in self.consultas
+            if consulta.get("situacao") == "agendado"
+            and consulta.get("data_consulta") == date.today()
         )
 
         linha_resumo = ctk.CTkFrame(
@@ -509,7 +423,11 @@ class TelaDashboardProfissional:
         if not encontrados:
             ctk.CTkLabel(
                 self.lista_pacientes,
-                text="Nenhuma paciente encontrada.",
+                text=(
+                    "Nenhuma paciente vinculada a este profissional."
+                    if not self.PACIENTES and self.erro_dados is None
+                    else "Nenhuma paciente encontrada."
+                ),
                 text_color=self.COR_TEXTO,
             ).pack(pady=20)
             return
@@ -576,141 +494,109 @@ class TelaDashboardProfissional:
             )
 
     def abrir_detalhes_paciente(self, paciente):
-        """Abre os dados cadastrais e as observações locais da paciente."""
-        email = paciente.get("email", "")
-        try:
-            cadastro = banco.obter_usuario(email) if email else None
-            observacoes = dados_locais.obter_observacoes(email) if email else ""
-        except (banco.ErroBanco, OSError, ValueError) as erro:
-            messagebox.showerror("Falha ao carregar detalhes", str(erro))
+        """Exibe dados MySQL somente da paciente vinculada ao profissional."""
+        if not any(item.get("id") == paciente.get("id") for item in self.PACIENTES):
+            messagebox.showerror(
+                "Acesso não autorizado",
+                "Os dados desta paciente não estão vinculados à sua conta.",
+            )
             return
 
-        dados = cadastro or paciente
         janela = ctk.CTkToplevel(self.master)
-        janela.title(f"Detalhes — {dados.get('nome', 'Paciente')}")
-        janela.geometry("500x540")
+        janela.title(f"Detalhes — {paciente.get('nome', 'Paciente')}")
+        largura = max(360, min(620, janela.winfo_screenwidth() - 40))
+        altura = max(420, min(600, janela.winfo_screenheight() - 70))
+        janela.geometry(f"{largura}x{altura}")
+        janela.minsize(min(largura, 380), min(altura, 420))
         janela.transient(self.master)
         janela.grab_set()
 
-        ctk.CTkLabel(
+        detalhes = ctk.CTkScrollableFrame(
             janela,
-            text=dados.get("nome", "Paciente"),
-            font=("Arial", 20, "bold"),
+            fg_color=self.COR_FUNDO,
+            scrollbar_button_color="#e6c4d1",
+            scrollbar_button_hover_color=self.COR_ATIVO,
+        )
+        detalhes.pack(fill="both", expand=True, padx=14, pady=14)
+        ctk.CTkLabel(
+            detalhes,
+            text=paciente.get("nome", "Paciente"),
+            font=("Segoe UI", 21, "bold"),
             text_color=self.COR_TITULO,
-        ).pack(anchor="w", padx=24, pady=(22, 12))
+            anchor="w",
+        ).pack(anchor="w", fill="x", padx=12, pady=(12, 14))
 
         for rotulo, chave in (
             ("E-mail", "email"),
             ("Telefone", "telefone"),
             ("Data de nascimento", "data_nasc"),
+            ("Data provável do parto", "data_provavel_parto"),
         ):
+            valor = paciente.get(chave)
+            if chave in ("data_nasc", "data_provavel_parto"):
+                valor = self.formatar_data(valor)
             ctk.CTkLabel(
-                janela,
-                text=f"{rotulo}: {dados.get(chave) or 'Não informado'}",
-                font=("Arial", 12),
+                detalhes,
+                text=f"{rotulo}: {valor or 'Não informado'}",
+                font=("Segoe UI", 12),
+                text_color=self.COR_TEXTO,
                 anchor="w",
-            ).pack(fill="x", padx=24, pady=4)
+            ).pack(fill="x", padx=12, pady=4)
 
-        registro = paciente.get("registro_clinico")
-        if registro:
-            resumo = (
-                f"Último registro: semana {registro.get('semana', '—')} • "
-                f"{registro.get('peso', '—')} kg • "
-                f"{registro.get('pressao', '—')} mmHg"
-            )
-        else:
-            resumo = "Sem medições registradas."
+        registro = paciente.get("sinais_registrados_em")
+        resumo = (
+            "Últimos sinais vitais registrados no MySQL:\n"
+            f'Frequência cardíaca: {paciente.get("bpm")} BPM\n'
+            f'Pressão arterial: {paciente.get("pa_sis")}/'
+            f'{paciente.get("pa_dia")} mmHg\n'
+            f'Saturação: {paciente.get("spo2")}% • '
+            f'Temperatura: {paciente.get("temp")} °C'
+            if registro
+            else "Nenhum sinal vital pessoal registrado no MySQL."
+        )
         ctk.CTkLabel(
-            janela,
+            detalhes,
             text=resumo,
-            font=("Arial", 12),
+            font=("Segoe UI", 12),
+            text_color=self.COR_TEXTO,
             anchor="w",
-            wraplength=450,
-        ).pack(fill="x", padx=24, pady=(12, 8))
+            justify="left",
+            wraplength=max(largura - 64, 280),
+        ).pack(fill="x", padx=12, pady=(12, 8))
 
+        observacoes = [
+            consulta.get("observacoes", "").strip()
+            for consulta in self.consultas
+            if consulta.get("paciente_id") == paciente.get("id")
+            and consulta.get("observacoes")
+        ]
         ctk.CTkLabel(
-            janela,
-            text="Observações",
-            font=("Arial", 13, "bold"),
+            detalhes,
+            text="Observações de consultas",
+            font=("Segoe UI", 13, "bold"),
+            text_color=self.COR_TITULO,
             anchor="w",
-        ).pack(fill="x", padx=24, pady=(12, 4))
-        campo_observacoes = ctk.CTkTextbox(janela, height=180)
-        campo_observacoes.pack(fill="both", expand=True, padx=24)
-        campo_observacoes.insert("1.0", observacoes)
-
-        def salvar_observacoes():
-            if not email:
-                messagebox.showerror(
-                    "Cadastro indisponível",
-                    "Observações só podem ser salvas para pacientes cadastradas.",
-                    parent=janela,
-                )
-                return
-            try:
-                dados_locais.salvar_observacoes(
-                    email, campo_observacoes.get("1.0", "end")
-                )
-            except (OSError, ValueError) as erro:
-                messagebox.showerror(
-                    "Falha ao salvar observações", str(erro), parent=janela
-                )
-                return
-            janela.destroy()
-
-        ctk.CTkButton(
-            janela,
-            text="Salvar observações",
-            fg_color=self.COR_ATIVO,
-            hover_color="#b94d70",
-            command=salvar_observacoes,
-        ).pack(pady=18)
+        ).pack(fill="x", padx=12, pady=(12, 4))
+        ctk.CTkLabel(
+            detalhes,
+            text="\n\n".join(observacoes)
+            if observacoes
+            else "Nenhuma observação foi registrada em consulta.",
+            font=("Segoe UI", 11),
+            text_color=self.COR_TEXTO,
+            anchor="w",
+            justify="left",
+            wraplength=max(largura - 64, 280),
+        ).pack(fill="x", padx=12, pady=(0, 14))
         return janela
 
     # --- ABA 2: ALERTAS ---
     def carregar_alertas(self):
         self.titulo_aba(
             "Alertas",
-            "Alertas gerados pelos dados disponíveis; a prioridade é apenas informativa",
+            "Alertas registrados no MySQL para pacientes vinculadas a esta conta.",
         )
         self.mostrar_aviso_demo()
-
-        alertas = []
-        for paciente in self.PACIENTES:
-            motivos = []
-            if paciente["status"] == "Alerta":
-                motivos.append(paciente["motivo"])
-            elif (
-                paciente.get("pa_sis") is not None
-                and paciente.get("pa_dia") is not None
-                and (
-                    paciente["pa_sis"] >= self.LIMITE_PA_SISTOLICA
-                    or paciente["pa_dia"] >= self.LIMITE_PA_DIASTOLICA
-                )
-            ):
-                motivos.append(
-                    f'Pressão arterial acima do limite configurado: '
-                    f'{paciente["pa_sis"]}/{paciente["pa_dia"]} mmHg'
-                )
-            if not motivos:
-                continue
-
-            registro = paciente.get("registro_clinico", {})
-            identidade = paciente.get("email") or paciente.get("nome", "")
-            identificador = (
-                registro.get("id")
-                or paciente.get("motivo", "alerta")
-            )
-            alertas.append({
-                "id": f"{identidade}:{identificador}",
-                "paciente": paciente,
-                "motivo": "; ".join(motivos),
-                "prioridade": (
-                    "Alta"
-                    if paciente.get("pa_sis", 0) >= 160
-                    or paciente.get("pa_dia", 0) >= 110
-                    else "Média"
-                ),
-            })
 
         opcoes_prioridade = ["Todas", "Alta", "Média", "Baixa"]
         self.filtro_prioridade = ctk.StringVar(
@@ -728,12 +614,20 @@ class TelaDashboardProfissional:
             anchor="e", padx=25, pady=(0, 8)
         )
 
+        nomes_prioridade = {
+            "alta": "Alta",
+            "media": "Média",
+            "baixa": "Baixa",
+        }
         alertas = [
-            alerta for alerta in alertas
-            if alerta["id"] not in self.alertas_resolvidos
-            and (
+            alerta for alerta in self.alertas
+            if (
                 self.filtro_prioridade.get() == "Todas"
-                or alerta["prioridade"] == self.filtro_prioridade.get()
+                or nomes_prioridade.get(
+                    str(alerta.get("gravidade", "")).strip().lower(),
+                    "Não classificada",
+                )
+                == self.filtro_prioridade.get()
             )
         ]
 
@@ -749,33 +643,18 @@ class TelaDashboardProfissional:
         )
 
         if not alertas:
-            if self.modo_demo:
-                mensagem = (
-                    "Nenhum alerta corresponde ao filtro selecionado."
-                )
-            elif not any(
-                paciente["status"] != "Sem dados"
-                for paciente in self.PACIENTES
-            ):
-                mensagem = (
-                    "Ainda não há alertas para o filtro selecionado."
-                )
-            else:
-                mensagem = (
-                    "Nenhum alerta ativo corresponde ao filtro selecionado."
-                )
-
             ctk.CTkLabel(
                 lista,
-                text=mensagem,
+                text=(
+                    "Nenhum alerta ativo corresponde ao filtro selecionado."
+                ),
                 text_color=self.COR_TEXTO,
                 font=("Arial", 14),
                 wraplength=800,
             ).pack(pady=30)
             return
 
-        for paciente in alertas:
-            dados_paciente = paciente["paciente"]
+        for alerta in alertas:
             card = ctk.CTkFrame(
                 lista,
                 fg_color=self.COR_ALERTA_FUNDO,
@@ -788,11 +667,10 @@ class TelaDashboardProfissional:
             ctk.CTkLabel(
                 card,
                 text=(
-                    f'⚠️ {dados_paciente["nome"]} '
-                    f'({self.texto_semanas(dados_paciente)}) '
-                    f'• Prioridade {paciente["prioridade"]}'
+                    f'⚠️ {alerta["paciente"]} • '
+                    f'{nomes_prioridade.get(str(alerta.get("gravidade", "")).strip().lower(), "Não classificada")}'
                 ),
-                font=("Arial", 14, "bold"),
+                font=("Segoe UI", 14, "bold"),
                 text_color=self.COR_ALERTA,
                 anchor="w",
             ).pack(
@@ -803,8 +681,11 @@ class TelaDashboardProfissional:
 
             ctk.CTkLabel(
                 card,
-                text=paciente["motivo"],
-                font=("Arial", 12),
+                text=(
+                    f'{alerta.get("tipo_alerta", "Alerta")}: '
+                    f'{alerta.get("descricao", "Sem descrição")}'
+                ),
+                font=("Segoe UI", 12),
                 text_color=self.COR_TEXTO,
                 anchor="w",
                 wraplength=850,
@@ -812,11 +693,8 @@ class TelaDashboardProfissional:
 
             ctk.CTkLabel(
                 card,
-                text=(
-                    f'Próxima consulta: '
-                    f'{self.texto_consulta(dados_paciente)}'
-                ),
-                font=("Arial", 11),
+                text=f'Registrado em {self.formatar_data_hora(alerta.get("data_hora"))}',
+                font=("Segoe UI", 11),
                 text_color=self.COR_TEXTO,
                 anchor="w",
             ).pack(
@@ -832,19 +710,44 @@ class TelaDashboardProfissional:
                 height=30,
                 fg_color=self.COR_OK,
                 hover_color="#276749",
-                command=lambda alerta_id=paciente["id"]: self.resolver_alerta(
+                command=lambda alerta_id=alerta["id"]: self.resolver_alerta(
                     alerta_id
                 ),
             ).pack(anchor="e", padx=15, pady=(0, 12))
 
     def resolver_alerta(self, alerta_id):
-        try:
-            dados_locais.resolver_alerta(alerta_id)
-        except (OSError, ValueError) as erro:
-            messagebox.showerror("Falha ao resolver alerta", str(erro))
+        profissional_id = self.id_profissional()
+        if profissional_id is None:
+            messagebox.showerror(
+                "Conta profissional necessária",
+                "Entre em uma conta profissional para atualizar alertas.",
+            )
             return
-        if alerta_id not in self.alertas_resolvidos:
-            self.alertas_resolvidos.append(alerta_id)
+        try:
+            self.repositorio.resolver_alerta_profissional(
+                alerta_id,
+                profissional_id,
+            )
+        except ErroPersistenciaClinica as erro:
+            messagebox.showerror(
+                "Falha ao resolver alerta",
+                str(erro),
+            )
+            return
+        except (DatabaseConnectionError, mysql.connector.Error) as erro:
+            self.logger.error(
+                "Falha ao resolver alerta: tipo=%s mysql_errno=%s sqlstate=%s",
+                type(erro).__name__,
+                getattr(erro, "errno", None),
+                getattr(erro, "sqlstate", None),
+            )
+            messagebox.showerror(
+                "Falha ao resolver alerta",
+                "Não foi possível atualizar o alerta no MySQL. Tente novamente.",
+            )
+            return
+        self.carregar_dados_mysql()
+        self.preparar_pacientes()
         self.mudar_aba("alertas")
 
     def selecionar_prioridade(self, prioridade):
@@ -855,30 +758,54 @@ class TelaDashboardProfissional:
     def carregar_agenda(self):
         self.titulo_aba(
             "Agenda",
-            "Agende novas consultas e acompanhe as consultas registradas",
+            "Consultas armazenadas no MySQL e vinculadas ao seu perfil.",
         )
         self.mostrar_aviso_demo()
 
-        pacientes_reais = [
+        pacientes_com_gestacao = [
             paciente for paciente in self.PACIENTES
-            if paciente.get("email")
+            if paciente.get("gestacao_id") is not None
         ]
         opcoes = {
-            f'{paciente["nome"]} ({paciente["email"]})': paciente
-            for paciente in pacientes_reais
+            (
+                f'{paciente["nome"]} • {paciente.get("email", "")} '
+                f'(# {paciente["id"]})'
+            ): paciente
+            for paciente in pacientes_com_gestacao
         }
+        self.opcoes_paciente = opcoes
+        locais = {
+            (
+                f'{local["cidade"]} — {local["municipio"]}, '
+                f'{local["bairro"]} • {local["endereco"]} '
+                f'(# {local["id"]})'
+            ): local
+            for local in self.locais
+        }
+        self.opcoes_local = locais
 
         formulario = self.criar_card(self.painel_conteudo)
         formulario.pack(fill="x", padx=25, pady=(0, 10))
         ctk.CTkLabel(
             formulario,
-            text="Agendar consulta",
-            font=("Arial", 14, "bold"),
+            text="Agendar retorno",
+            font=("Segoe UI", 14, "bold"),
             text_color=self.COR_TITULO,
         ).grid(row=0, column=0, columnspan=2, sticky="w", padx=14, pady=(12, 4))
+        ctk.CTkLabel(
+            formulario,
+            text=(
+                "Disponível para pacientes com vínculo prévio e gestação "
+                "cadastrada. O status é salvo como “agendado”."
+            ),
+            font=("Segoe UI", 10),
+            text_color=self.COR_TEXTO,
+            anchor="w",
+            wraplength=800,
+        ).grid(row=1, column=0, columnspan=2, sticky="ew", padx=14, pady=(0, 4))
 
         self.paciente_consulta = ctk.StringVar(
-            value=next(iter(opcoes), "Nenhuma paciente cadastrada")
+            value=next(iter(opcoes), "Nenhuma paciente vinculada")
         )
         self.seletor_paciente = ctk.CTkOptionMenu(
             formulario,
@@ -888,10 +815,26 @@ class TelaDashboardProfissional:
             button_color=self.COR_ATIVO,
         )
         self.seletor_paciente.grid(
-            row=1, column=0, columnspan=2, padx=10, pady=8, sticky="ew"
+            row=2, column=0, columnspan=2, padx=10, pady=6, sticky="ew"
         )
         if not opcoes:
             self.seletor_paciente.configure(state="disabled")
+
+        self.local_consulta = ctk.StringVar(
+            value=next(iter(locais), "Nenhum local cadastrado")
+        )
+        self.seletor_local = ctk.CTkOptionMenu(
+            formulario,
+            values=list(locais) or ["Nenhum local cadastrado"],
+            variable=self.local_consulta,
+            fg_color=self.COR_ATIVO,
+            button_color=self.COR_ATIVO,
+        )
+        self.seletor_local.grid(
+            row=3, column=0, columnspan=2, padx=10, pady=6, sticky="ew"
+        )
+        if not locais:
+            self.seletor_local.configure(state="disabled")
 
         self.campo_data_consulta = ctk.CTkEntry(
             formulario,
@@ -904,7 +847,7 @@ class TelaDashboardProfissional:
             ),
         )
         self.campo_data_consulta.grid(
-            row=2, column=0, padx=10, pady=8, sticky="ew"
+            row=4, column=0, padx=10, pady=6, sticky="ew"
         )
         self.campo_horario_consulta = ctk.CTkEntry(
             formulario,
@@ -920,119 +863,81 @@ class TelaDashboardProfissional:
             ),
         )
         self.campo_horario_consulta.grid(
-            row=2, column=1, padx=10, pady=8, sticky="ew"
-        )
-        self.campo_observacao_consulta = ctk.CTkEntry(
-            formulario,
-            placeholder_text="Observação (opcional)",
-        )
-        self.campo_observacao_consulta.grid(
-            row=3, column=0, columnspan=2, padx=10, pady=8, sticky="ew"
+            row=4, column=1, padx=10, pady=6, sticky="ew"
         )
         self.botao_agendar = ctk.CTkButton(
             formulario,
             text="Agendar",
             fg_color=self.COR_ATIVO,
-            command=lambda: self.agendar_consulta(opcoes),
+            command=lambda: self.agendar_consulta(opcoes, locais),
         )
         self.botao_agendar.grid(
-            row=4, column=0, columnspan=2, padx=10, pady=(4, 12)
+            row=5, column=0, columnspan=2, padx=10, pady=(4, 12)
         )
         for coluna in range(2):
             formulario.columnconfigure(coluna, weight=1)
 
-        consultas = []
-        email_profissional = (
-            self.usuario.get("email", "").strip().lower()
-            if isinstance(self.usuario, dict)
-            else ""
-        )
-        for consulta in self.consultas_locais:
-            if (
-                consulta.get("profissional_email") == email_profissional
-                or not email_profissional
-            ):
-                paciente = next(
-                    (
-                        item for item in self.PACIENTES
-                        if item.get("email") == consulta.get("paciente_email")
-                    ),
-                    None,
-                )
-                if paciente:
-                    consultas.append((consulta, paciente))
-
-        if self.modo_demo:
-            for paciente in self.PACIENTES:
-                consulta_demo = self.texto_consulta(paciente)
-                if consulta_demo.startswith("Hoje"):
-                    consultas.append(({
-                        "id": f'demo-{paciente["nome"]}',
-                        "data": datetime.now().date().isoformat(),
-                        "horario": consulta_demo.replace("Hoje ", "", 1),
-                        "observacao": "Consulta de demonstração",
-                        "concluida": False,
-                        "demonstracao": True,
-                    }, paciente))
-
-        consultas.sort(
-            key=lambda item: (
-                item[0].get("data", ""),
-                item[0].get("horario", ""),
-            )
-        )
         lista = ctk.CTkScrollableFrame(
             self.painel_conteudo,
             fg_color="transparent",
         )
         lista.pack(fill="both", expand=True, padx=20, pady=(0, 15))
 
-        if not consultas:
+        if not self.consultas:
             ctk.CTkLabel(
                 lista,
-                text="Nenhuma consulta agendada.",
+                text="Nenhuma consulta registrada para este profissional.",
                 text_color=self.COR_TEXTO,
             ).pack(pady=24)
             return
 
-        for consulta, paciente in consultas:
+        for consulta in self.consultas:
             card = self.criar_card(lista)
             card.pack(fill="x", pady=5)
             card.columnconfigure(0, weight=1)
-            try:
-                data = self.formatar_data(consulta.get("data", ""))
-            except (TypeError, ValueError):
-                data = consulta.get("data", "")
-            estado = "Concluída" if consulta.get("concluida") else "Agendada"
+            horario = consulta.get("horario")
             texto = (
-                f'{data} às {consulta.get("horario", "")} • '
-                f'{paciente["nome"]} • {estado}'
+                f'{self.formatar_data(consulta.get("data_consulta"))}'
+                + (f" às {horario}" if horario else "")
+                + f' • {consulta["paciente"]}'
+                + (
+                    " • Agendada"
+                    if consulta.get("situacao") == "agendado"
+                    else " • Não agendada"
+                )
             )
-            if consulta.get("observacao"):
-                texto += f'\n{consulta["observacao"]}'
+            local = " • ".join(
+                str(consulta.get(campo))
+                for campo in ("endereco", "bairro", "municipio", "cidade")
+                if consulta.get(campo)
+            )
+            if local:
+                texto += f"\n{local}"
+            if consulta.get("observacoes"):
+                texto += f'\n{consulta["observacoes"]}'
             ctk.CTkLabel(
                 card,
                 text=texto,
-                font=("Arial", 12),
+                font=("Segoe UI", 12),
                 text_color=self.COR_TEXTO,
                 anchor="w",
                 justify="left",
             ).grid(row=0, column=0, sticky="w", padx=14, pady=12)
-            if not consulta.get("concluida"):
-                ctk.CTkButton(
-                    card,
-                    text="Marcar concluída",
-                    width=140,
-                    command=lambda item=consulta: self.concluir_consulta(item),
-                ).grid(row=0, column=1, padx=12, pady=8)
 
-    def agendar_consulta(self, opcoes):
+    def agendar_consulta(self, opcoes, locais):
         selecao = self.paciente_consulta.get()
         paciente = opcoes.get(selecao)
         if not paciente:
             messagebox.showerror(
                 "Paciente necessária",
-                "Cadastre ou selecione uma paciente real para agendar.",
+                "Selecione uma paciente vinculada e com gestação cadastrada.",
+            )
+            return
+        local = locais.get(self.local_consulta.get())
+        if local is None:
+            messagebox.showerror(
+                "Local necessário",
+                "Selecione um local de atendimento cadastrado no MySQL.",
             )
             return
         try:
@@ -1050,42 +955,37 @@ class TelaDashboardProfissional:
             )
             return
 
-        profissional_email = (
-            self.usuario.get("email", "").strip().lower()
-            if isinstance(self.usuario, dict)
-            else ""
-        )
-        if not profissional_email:
+        profissional_id = self.id_profissional()
+        if profissional_id is None:
             messagebox.showerror(
                 "Conta profissional necessária",
-                "Entre em uma conta profissional para registrar a consulta.",
+                "Entre em uma conta profissional para agendar consultas.",
             )
             return
         try:
-            consulta = dados_locais.agendar_consulta(
-                profissional_email,
-                paciente["email"],
-                data.isoformat(),
-                horario,
-                self.campo_observacao_consulta.get().strip(),
+            self.repositorio.agendar_consulta(
+                paciente_id=paciente["id"],
+                profissional_id=profissional_id,
+                gestacao_id=paciente["gestacao_id"],
+                local_id=local["id"],
+                data_consulta=data,
+                horario=horario,
             )
-        except (OSError, ValueError) as erro:
+        except ErroPersistenciaClinica as erro:
             messagebox.showerror("Falha ao agendar consulta", str(erro))
             return
-        self.consultas_locais.append(consulta)
-        self.mudar_aba("agenda")
-
-    def concluir_consulta(self, consulta):
-        if consulta.get("demonstracao"):
-            messagebox.showinfo(
-                "Demonstração",
-                "Consultas fictícias não podem ser alteradas.",
+        except (DatabaseConnectionError, mysql.connector.Error) as erro:
+            self.logger.error(
+                "Falha ao agendar consulta: tipo=%s mysql_errno=%s sqlstate=%s",
+                type(erro).__name__,
+                getattr(erro, "errno", None),
+                getattr(erro, "sqlstate", None),
+            )
+            messagebox.showerror(
+                "Falha ao agendar consulta",
+                "Não foi possível salvar a consulta no MySQL. Tente novamente.",
             )
             return
-        try:
-            dados_locais.concluir_consulta(consulta["id"])
-        except (OSError, ValueError) as erro:
-            messagebox.showerror("Falha ao concluir consulta", str(erro))
-            return
-        consulta["concluida"] = True
+        self.carregar_dados_mysql()
+        self.preparar_pacientes()
         self.mudar_aba("agenda")

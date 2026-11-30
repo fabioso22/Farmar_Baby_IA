@@ -8,28 +8,57 @@ class DatabaseConnectionError(Exception):
     """Indica configuração ou conexão de banco inválida."""
 
 
+class MySQLCursorAdapter:
+    """Mantém um cursor rastreável, fechado junto à conexão MySQL."""
+
+    def __init__(self, cursor, ao_fechar=None):
+        self._cursor = cursor
+        self._ao_fechar = ao_fechar
+        self._fechado = False
+
+    def __getattr__(self, nome):
+        return getattr(self._cursor, nome)
+
+    def execute(self, consulta, parametros=()):
+        return self._cursor.execute(
+            consulta.replace("?", "%s"),
+            parametros,
+        )
+
+    def close(self):
+        if self._fechado:
+            return
+        self._fechado = True
+        try:
+            self._cursor.close()
+        finally:
+            if self._ao_fechar is not None:
+                self._ao_fechar(self)
+
+
 class MySQLConnectionAdapter:
     """Adapta o cursor MySQL à API compatível utilizada pelo projeto."""
 
     def __init__(self, connection):
         self._connection = connection
+        self._cursors = set()
 
     @property
     def database_type(self):
         return "mysql"
 
     def cursor(self, dictionary=False):
-        try:
-            return self._connection.cursor(dictionary=dictionary)
-        except TypeError:
-            return self._connection.cursor()
+        cursor = self._connection.cursor(
+            buffered=True,
+            dictionary=dictionary,
+        )
+        adapted = MySQLCursorAdapter(cursor, self._cursors.discard)
+        self._cursors.add(adapted)
+        return adapted
 
     def execute(self, consulta, parametros=()):
         cursor = self.cursor()
-        cursor.execute(
-            consulta.replace("?", "%s"),
-            parametros,
-        )
+        cursor.execute(consulta, parametros)
         return cursor
 
     def commit(self):
@@ -39,7 +68,22 @@ class MySQLConnectionAdapter:
         self._connection.rollback()
 
     def close(self):
-        self._connection.close()
+        erro_fechamento = None
+        for cursor in tuple(self._cursors):
+            try:
+                cursor.close()
+            except Exception as erro:
+                if erro_fechamento is None:
+                    erro_fechamento = erro
+
+        try:
+            self._connection.close()
+        except Exception as erro:
+            if erro_fechamento is None:
+                erro_fechamento = erro
+
+        if erro_fechamento is not None:
+            raise erro_fechamento
 
     def is_connected(self):
         is_connected = getattr(self._connection, "is_connected", None)
@@ -91,7 +135,7 @@ class DatabaseConnection:
             return MySQLConnectionAdapter(connection)
         except mysql.connector.Error as erro:
             raise DatabaseConnectionError(
-                f"Erro ao conectar ao banco de dados MySQL: {erro}"
+                "Erro ao conectar ao banco de dados MySQL."
             ) from erro
 
     @staticmethod

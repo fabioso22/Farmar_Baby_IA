@@ -26,7 +26,12 @@ _DDL_MYSQL = """
         telefone TEXT NOT NULL,
         data_nascimento DATE NOT NULL,
         senha_hast VARCHAR(255) NOT NULL,
-        tipo VARCHAR(32) NOT NULL DEFAULT 'gestante'
+        tipo VARCHAR(32) NOT NULL DEFAULT 'gestante',
+        origem_registro ENUM('legado', 'real', 'demo')
+            NOT NULL DEFAULT 'legado',
+        lote_demo_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
+        KEY idx_usuarios_origem_tipo (origem_registro, tipo),
+        KEY idx_usuarios_lote_demo (lote_demo_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
 """
 
@@ -35,28 +40,83 @@ class ErroBanco(Exception):
     """Indica uma falha de acesso ou operação no banco de dados."""
 
 
+def _registrar_falha_banco(erro):
+    """Registra metadados técnicos sem dados sensíveis."""
+    causa = erro
+    while causa.__cause__ is not None:
+        causa = causa.__cause__
+
+    detalhe_configuracao = None
+    if isinstance(erro, DatabaseConnectionError) and not isinstance(
+        causa, mysql.connector.Error
+    ):
+        detalhe_configuracao = str(erro)
+
+    logger.error(
+        "Falha de banco: tipo=%s mysql_errno=%s sqlstate=%s "
+        "detalhe_configuracao=%s",
+        type(causa).__name__,
+        getattr(causa, "errno", None),
+        getattr(causa, "sqlstate", None),
+        detalhe_configuracao,
+    )
+
+
 @contextmanager
 def _conectar():
     """Fornece uma conexão transacional e garante rollback e fechamento."""
     conexao = None
+    falha_principal = False
     try:
         conexao = DatabaseConnection.get_connection()
         yield conexao
         conexao.commit()
     except DatabaseConnectionError as erro:
+        falha_principal = True
         if conexao is not None:
-            conexao.rollback()
+            try:
+                conexao.rollback()
+            except Exception as erro_rollback:
+                _registrar_falha_banco(erro_rollback)
+        _registrar_falha_banco(erro)
         raise ErroBanco(str(erro)) from erro
     except mysql.connector.Error as erro:
+        falha_principal = True
         if conexao is not None:
-            conexao.rollback()
-        logger.exception("Falha ao acessar o banco de dados.")
+            try:
+                conexao.rollback()
+            except Exception as erro_rollback:
+                _registrar_falha_banco(erro_rollback)
+        _registrar_falha_banco(erro)
         raise ErroBanco(
             "Não foi possível acessar os dados. Tente novamente."
         ) from erro
+    except BaseException:
+        falha_principal = True
+        if conexao is not None:
+            try:
+                conexao.rollback()
+            except Exception as erro_rollback:
+                _registrar_falha_banco(erro_rollback)
+        raise
     finally:
         if conexao is not None:
-            conexao.close()
+            try:
+                conexao.close()
+            except Exception as erro_fechamento:
+                _registrar_falha_banco(erro_fechamento)
+                if not falha_principal:
+                    if isinstance(
+                        erro_fechamento,
+                        (
+                            DatabaseConnectionError,
+                            mysql.connector.Error,
+                        ),
+                    ):
+                        raise ErroBanco(
+                            "Não foi possível acessar os dados. Tente novamente."
+                        ) from erro_fechamento
+                    raise
 
 
 def _gerar_hash(senha, salt=None):
@@ -141,12 +201,25 @@ def cadastrar_usuario(nome, email, telefone, data_nasc, senha, tipo="gestante"):
     try:
         criar_tabelas()
         with _conectar() as conexao:
+            usuario_existente = conexao.execute(
+                """
+                SELECT id_usuario
+                FROM usuarios
+                WHERE LOWER(email) = ?
+                  AND origem_registro IN ('legado', 'real')
+                LIMIT 1
+                """,
+                (email.strip().lower(),),
+            ).fetchone()
+            if usuario_existente is not None:
+                return False, "Este e-mail já está cadastrado."
+
             try:
                 conexao.execute(
                     """
                     INSERT INTO usuarios
-                        (nome_completo, email, telefone, data_nascimento, senha_hast, tipo)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                        (nome_completo, email, telefone, data_nascimento, senha_hast, tipo, origem_registro)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         nome.strip(),
@@ -155,6 +228,7 @@ def cadastrar_usuario(nome, email, telefone, data_nasc, senha, tipo="gestante"):
                         data_nascimento,
                         _gerar_hash(senha),
                         tipo,
+                        "real",
                     ),
                 )
             except mysql.connector.IntegrityError:
@@ -168,22 +242,35 @@ def cadastrar_usuario(nome, email, telefone, data_nasc, senha, tipo="gestante"):
 
 def validar_login(email, senha, tipo="gestante"):
     """Valida e-mail, senha e perfil. Retorna os dados do usuário ou None."""
+    if tipo not in ("gestante", "profissional"):
+        return None
+
     criar_tabelas()
 
     with _conectar() as conexao:
-        linha = conexao.execute(
+        linhas = conexao.execute(
             """
-            SELECT nome_completo, email, tipo, senha_hast
+            SELECT id_usuario, nome_completo, email, tipo, senha_hast
             FROM usuarios
             WHERE email = ?
+              AND tipo = ?
+              AND origem_registro IN ('legado', 'real')
+            ORDER BY id_usuario
+            LIMIT 2
             """,
-            (email.strip().lower(),),
-        ).fetchone()
+            (email.strip().lower(), tipo),
+        ).fetchall()
 
-        if linha is None:
+        if not linhas:
+            return None
+        if len(linhas) > 1:
+            logger.warning(
+                "Autenticação recusada: mais de uma conta operacional "
+                "corresponde ao e-mail e perfil informados."
+            )
             return None
 
-        nome, email_banco, tipo_banco, credencial = linha
+        usuario_id, nome, email_banco, tipo_banco, credencial = linhas[0]
         senha_valida, migrar_hash = _verificar_senha(senha, credencial)
         if tipo_banco != tipo or not senha_valida:
             return None
@@ -192,12 +279,13 @@ def validar_login(email, senha, tipo="gestante"):
                 """
                 UPDATE usuarios
                 SET senha_hast = ?
-                WHERE email = ? AND senha_hast = ?
+                WHERE id_usuario = ? AND senha_hast = ?
                 """,
-                (_gerar_hash(senha), email_banco, credencial),
+                (_gerar_hash(senha), usuario_id, credencial),
             )
 
     return {
+        "id": usuario_id,
         "nome": nome,
         "email": email_banco,
         "tipo": tipo_banco,
@@ -223,6 +311,7 @@ def listar_usuarios(tipo="gestante"):
             SELECT id_usuario, nome_completo, email, tipo
             FROM usuarios
             WHERE tipo = ?
+              AND origem_registro IN ('legado', 'real')
             ORDER BY LOWER(nome_completo)
             """,
             (tipo,),
@@ -239,22 +328,39 @@ def listar_usuarios(tipo="gestante"):
     ]
 
 
-def obter_usuario(email):
+def obter_usuario(email, usuario_id=None):
     """Retorna dados cadastrais de um usuário, sem expor o hash da senha."""
     criar_tabelas()
 
     with _conectar() as conexao:
-        linha = conexao.execute(
-            """
+        consulta = """
             SELECT id_usuario, nome_completo, email, telefone, data_nascimento, tipo
             FROM usuarios
-            WHERE email = ?
-            """,
-            (email.strip().lower(),),
-        ).fetchone()
+            WHERE origem_registro IN ('legado', 'real')
+        """
+        parametros = ()
+        if usuario_id is not None:
+            consulta += " AND id_usuario = ? AND LOWER(email) = ?"
+            parametros = (usuario_id, email.strip().lower())
+        else:
+            consulta += " AND LOWER(email) = ? LIMIT 2"
+            parametros = (email.strip().lower(),)
 
-    if linha is None:
+        linhas = conexao.execute(
+            consulta,
+            parametros,
+        ).fetchall()
+
+    if len(linhas) > 1:
+        logger.warning(
+            "Consulta de usuário recusada: e-mail duplicado entre contas "
+            "operacionais."
+        )
         return None
+    if not linhas:
+        return None
+
+    linha = linhas[0]
 
     return {
         "id": linha[0],

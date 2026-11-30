@@ -20,6 +20,7 @@ O sistema oferece dois perfis:
 | `dashboard_profissional.py` | Implementa os detalhes das pacientes, observações, agenda de consultas e gerenciamento de alertas no painel profissional. |
 | `banco.py` | Centraliza a persistência MySQL, a criação da tabela de usuários, o cadastro, a autenticação e a geração/verificação de hashes de senha. |
 | `dados_locais.py` | Persiste medições, observações, agenda e resoluções de alertas em JSON, separadamente da tabela `usuarios`. |
+| `repositorio_clinico.py` | Prepara operações MySQL para medições pré-natais, exames laboratoriais e acompanhamento fetal, com escopo de origem e lote. |
 | `ui_components.py` | Reúne componentes visuais reutilizáveis pelas telas da aplicação. |
 | `dados_clinicos.json` | Arquivo local, ignorado pelo Git, com medições, observações, consultas e alertas resolvidos. Criado quando há dados a salvar. |
 | `tests/` | Testes automatizados do banco, da autenticação, dos componentes visuais e da inicialização das telas. |
@@ -95,11 +96,41 @@ O cadastro e o login usam as funções centralizadas em `banco.py`. As senhas s�
 
 O módulo `banco.py` concentra as operações e usa consultas parametrizadas.
 
+### Isolamento de dados de demonstração
+
+Os usuários existentes são classificados como `legado`; novos cadastros da aplicação são marcados como `real`. Usuários `demo` serão associados a um UUID de lote. As consultas operacionais de autenticação e listagem excluem a origem `demo`, sem alterar o layout das telas.
+
+Antes de habilitar a futura carga de demonstração, aplique a migration MySQL:
+
+```powershell
+python -m migrations.demo_isolation up
+```
+
+Ela cria somente as tabelas de controle do lote e dos registros associados, e adiciona metadados de origem à tabela `usuarios`. Não gera lotes ou usuários. A reversão é recusada se houver lotes, registros de lote ou usuários que não sejam legados; reverta primeiro o código que usa os novos campos.
+
+O módulo `demo_lotes.py` cria e consulta lotes, controla os estados `planned`, `generating`, `active`, `failed` e `cleaned`, e registra chaves primárias verificando sua propriedade pelo UUID do lote. A whitelist cobre `usuarios`, `dados_gestacao`, `consultas`, `dados_gestacao_consulta`, `sinais_vitais`, `alertas_clinicos`, `chat_mensagens`, `dados_gestacao_has_vacinas`, `medicoes_prenatais`, `exames_laboratoriais` e `acompanhamentos_fetais`. Catálogos compartilhados como `locais`, `vacinas` e `ia_resposta_faq` não podem ser rastreados nem removidos.
+
+A limpeza exige o UUID canônico completo e aceita apenas lotes `active` ou `failed`. Antes de excluir, compara o manifesto com todos os registros atualmente pertencentes ao lote, verifica as relações e remove as chaves exatas em ordem inversa das dependências, numa única transação. Divergências e erros de chave estrangeira causam rollback. O manifesto é mantido como histórico. A rotina não foi executada no Aiven; não use a limpeza sem autorização explícita e revisão do lote.
+
 ## Dados interativos locais
 
 A gestante pode registrar semana gestacional, peso, pressão arterial e próxima consulta. O painel profissional pode consultar os dados cadastrais, salvar observações e agendar/concluir consultas; os alertas ativos também podem ser filtrados e resolvidos. Esses dados adicionais são armazenados em `dados_clinicos.json`, separados da tabela `usuarios`.
 
 O arquivo JSON fica na pasta do projeto, é ignorado pelo Git e não é sincronizado entre computadores. Como contém informações pessoais e clínicas e não é criptografado pela aplicação, mantenha o dispositivo protegido e não compartilhe esse arquivo.
+
+## Persistência clínica MySQL em preparação
+
+A migration local `migrations/persistencia_clinica.py` define as tabelas aditivas `medicoes_prenatais`, `exames_laboratoriais` e `acompanhamentos_fetais`, com chaves estrangeiras restritivas e índices por usuário/gestação e data. Medições e exames usam uma FK composta para garantir que a gestação pertença ao mesmo usuário. O repositório `repositorio_clinico.py` usa `BaseModel` e a fábrica central em `config_database.py`; os registros de demonstração são associados ao lote e escritos no manifesto na mesma transação.
+
+As medições aceitam `id_origem_local`, correspondente ao identificador hexadecimal de 32 caracteres já atribuído pelo código local. A operação de gravação reconhece a repetição por `(id_usuario, id_origem_local)` e devolve o registro existente quando os campos coincidem; se divergirem, falha sem sobrescrever. Isso prepara a importação idempotente, mas não implementa a leitura/importação do JSON. Semana, peso e pressão são dados da medição; datas com fuso são recusadas até existir uma regra explícita de conversão.
+
+Esta estrutura ainda **não foi aplicada ao Aiven**. Nenhum dado foi importado de `dados_clinicos.json`, e as telas continuam usando o fluxo JSON atual. A leitura operacional do novo repositório limita-se a usuários `real` e `legado`; dados `demo` exigem o UUID exato e uma chave correspondente no manifesto. Essa camada não altera nem converte dados existentes.
+
+A migration mantém o ledger `farmar_migration_structures` para registrar apenas as estruturas que ela própria criou. O rollback recusa tabelas preexistentes, tabelas clínicas com dados ou referências no manifesto, e estruturas cuja propriedade não consiga comprovar. Se o ledger for compartilhado por outra migration, ele é preservado. Como o MySQL confirma DDL implicitamente, uma falha de infraestrutura durante o rollback pode deixar uma reversão parcial; faça backup e revise o estado da migration antes de qualquer aplicação ou reversão.
+
+`proxima_consulta` não é uma medição e não deve gerar uma consulta fictícia. A proposta é persistir a data uma única vez como atributo da gestação, após definir como resolver eventuais valores divergentes no JSON. Essa alteração fica para uma etapa própria; até lá, a informação permanece somente no fluxo local atual.
+
+Consultas, observações e alertas permanecem nos modelos/tabelas atuais ou no JSON. Uma etapa posterior deve mapear esses formatos para os campos disponíveis em `consultas`, `dados_gestacao_consulta` e `alertas_clinicos`, preservando estados e IDs de origem, antes de qualquer migração ou mudança de telas. Não se deve presumir equivalência entre estados do JSON e colunas atuais nem gravar permanentemente nos dois destinos.
 
 ## Testes automatizados
 

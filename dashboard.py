@@ -1,8 +1,31 @@
+import logging
 import tkinter as tk
+from datetime import date, datetime
+from tkinter import messagebox
+
 import customtkinter as ctk
+import mysql.connector
+
+from config_database import DatabaseConnectionError
+from repositorio_clinico import ErroPersistenciaClinica, RepositorioClinico
+from ui_components import Sidebar
 
 
 class TelaDashboard:
+    logger = logging.getLogger(__name__)
+
+    CORES = {
+        "fundo": "#f7f8fb",
+        "superficie": "#ffffff",
+        "rosa_claro": "#fff3f7",
+        "rosa_borda": "#f3d9e3",
+        "rosa": "#d7658a",
+        "rosa_escuro": "#a94e70",
+        "texto": "#293447",
+        "texto_sutil": "#748094",
+        "grade": "#e9edf3",
+    }
+
     # Respostas prontas do Assistente IA (palavra-chave -> resposta)
     RESPOSTAS = {
         "cólica": "Cólicas leves e esporádicas costumam ser normais, pelo crescimento do útero. Se forem fortes, frequentes ou vierem com sangramento, procure atendimento médico.",
@@ -22,8 +45,11 @@ class TelaDashboard:
         {
             "icone": "📅", "titulo": "Meu Pré-natal", "resumo": "Consultas, exames e vacinas",
             "secoes": [
-                ("Próxima consulta", ["Dr. Roberto Silva - 22/10 às 14:00", "Clínica Central"]),
-                ("Vacinas", [
+                ("Consultas", [
+                    "As consultas pessoais registradas no MySQL aparecem na seção Consultas.",
+                    "Confirme datas, locais e orientações com sua equipe de pré-natal.",
+                ]),
+                ("Vacinas (informações gerais)", [
                     "dTpa (difteria, tétano e coqueluche): a partir da 20ª semana",
                     "Gripe (influenza): conforme a campanha do ano",
                     "Hepatite B: se o esquema não estiver completo",
@@ -33,7 +59,7 @@ class TelaDashboard:
         {
             "icone": "👶", "titulo": "Desenvolvimento do Bebê", "resumo": "Acompanhe cada fase",
             "secoes": [
-                ("Semana 24 (valores aproximados)", [
+                ("Semana 24 (referência geral; valores aproximados)", [
                     "Mede cerca de 30 cm e pesa perto de 600 g",
                     "Os pulmões continuam amadurecendo",
                     "Já percebe sons do ambiente, como a sua voz",
@@ -77,13 +103,12 @@ class TelaDashboard:
         {
             "icone": "🧪", "titulo": "Exames e Resultados", "resumo": "Acompanhe seus exames",
             "secoes": [
-                ("Resultados (exemplo)", [
-                    "Hemograma: normal",
-                    "Glicemia de jejum: normal",
-                    "Ultrassom morfológico: normal",
+                ("Resultados pessoais", [
+                    "Esta caderneta não contém resultados de exames pessoais.",
+                    "Converse com sua equipe de pré-natal sobre seus resultados.",
                 ]),
-                ("Pendentes", [
-                    "Teste de tolerância à glicose (entre 24 e 28 semanas)",
+                ("Sobre os exames", [
+                    "A solicitação e a interpretação dos exames dependem da avaliação profissional.",
                 ]),
             ],
         },
@@ -114,75 +139,144 @@ class TelaDashboard:
         },
     ]
 
-    # Histórico de batimentos (dados de exemplo)
-    HISTORICO_DIAS = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
-    HISTORICO_BPM = [76, 79, 74, 82, 78, 80, 78]
-
     def __init__(self, master, usuario=None):
         self.master = master
-        self.usuario = usuario # dados de quem fez login (None no acesso de teste)
+        self.usuario = usuario
+        self.repositorio = RepositorioClinico()
+        self.gestacao = None
+        self.registros_clinicos = []
+        self.consultas = []
+        self.vacinas = []
+        self.erro_dados = None
+        self.carregar_dados_clinicos()
 
-        # Container principal em toda a tela branca
-        self.container_geral = ctk.CTkFrame(self.master, fg_color="white", corner_radius=0)
+        self.container_geral = ctk.CTkFrame(
+            self.master,
+            fg_color=self.CORES["fundo"],
+            corner_radius=0,
+        )
         self.container_geral.pack(fill="both", expand=True)
 
-        # 1. MENU LATERAL FIXO (Largura: 200px)
-        self.menu_lateral = ctk.CTkFrame(
+        nome_usuario = (
+            self.usuario.get("nome", "Gestante")
+            if isinstance(self.usuario, dict)
+            else "Gestante"
+        )
+        itens_menu = (
+            ("inicio", "Início", "home", lambda: self.mudar_aba("inicio")),
+            (
+                "caderneta",
+                "Caderneta Digital",
+                "book",
+                lambda: self.mudar_aba("caderneta"),
+            ),
+            ("ia", "Assistente IA", "comments", lambda: self.mudar_aba("ia")),
+            (
+                "monitoramento",
+                "Monitoramento",
+                "heartbeat",
+                lambda: self.mudar_aba("monitoramento"),
+            ),
+        )
+        self.sidebar = Sidebar(
             self.container_geral,
-            width=200,
-            fg_color="#feebf1", # Rosa claro da identidade visual
-            corner_radius=0
+            nome_usuario=nome_usuario,
+            perfil="Gestante",
+            itens=itens_menu,
+            comando_sair=self.master.abrir_login,
         )
-        self.menu_lateral.pack(side="left", fill="y")
-        self.menu_lateral.pack_propagate(False)
+        self.sidebar.pack(side="left", fill="y")
+        self.menu_lateral = self.sidebar
+        self.btn_inicio = self.sidebar.buttons["inicio"]
+        self.btn_caderneta = self.sidebar.buttons["caderneta"]
+        self.btn_ia = self.sidebar.buttons["ia"]
+        self.btn_monitoramento = self.sidebar.buttons["monitoramento"]
+        self.btn_sair = self.sidebar.btn_sair
 
-        # Título da Marca no Menu
-        ctk.CTkLabel(
-            self.menu_lateral,
-            text="Farmar Baby",
-            font=("Arial", 22, "bold"),
-            text_color="#ba4b6e"
-        ).pack(pady=(30, 35))
-
-        # Botões de Navegação do Menu Lateral
-        self.btn_inicio = self.criar_botao_menu("🏠 Início", "inicio")
-        self.btn_caderneta = self.criar_botao_menu("📔 Caderneta Digital", "caderneta")
-        self.btn_ia = self.criar_botao_menu("🤖 Assistente IA", "ia")
-        self.btn_monitoramento = self.criar_botao_menu("🩺 Monitoramento", "monitoramento")
-
-        # Botão de Sair (Retorna para a tela de Login)
-        self.btn_sair = ctk.CTkButton(
-            self.menu_lateral,
-            text="🚪 Sair",
-            font=("Arial", 13, "bold"),
-            fg_color="transparent",
-            text_color="#a0405e",
-            hover_color="#fca1bc",
-            command=self.master.abrir_login
+        self.painel_conteudo = ctk.CTkFrame(
+            self.container_geral,
+            fg_color=self.CORES["fundo"],
+            corner_radius=0,
         )
-        self.btn_sair.pack(side="bottom", pady=25, padx=15, fill="x")
-
-        # 2. PAINEL DE CONTEÚDO (Onde as telas vão mudar)
-        self.painel_conteudo = ctk.CTkFrame(self.container_geral, fg_color="white", corner_radius=0)
         self.painel_conteudo.pack(side="right", fill="both", expand=True)
 
-        # Carrega a aba padrão inicial
         self.mudar_aba("inicio")
 
-    def criar_botao_menu(self, texto, nome_aba):
-        """Cria um botão do menu lateral (todos começam não selecionados)"""
-        botao = ctk.CTkButton(
-            self.menu_lateral,
-            text=texto,
-            font=("Arial", 14, "bold"),
+    def criar_cabecalho_pagina(self, titulo, descricao):
+        """Padroniza o título e a descrição das páginas do dashboard."""
+        cabecalho = ctk.CTkFrame(
+            self.painel_conteudo,
             fg_color="transparent",
-            text_color="#ba4b6e",
-            hover_color="#fcd0df",
-            height=40,
-            command=lambda: self.mudar_aba(nome_aba)
         )
-        botao.pack(pady=8, padx=15, fill="x")
-        return botao
+        cabecalho.pack(fill="x", padx=30, pady=(24, 16))
+        ctk.CTkLabel(
+            cabecalho,
+            text=titulo,
+            font=("Segoe UI", 26, "bold"),
+            text_color=self.CORES["texto"],
+            anchor="w",
+        ).pack(fill="x")
+        ctk.CTkLabel(
+            cabecalho,
+            text=descricao,
+            font=("Segoe UI", 12),
+            text_color=self.CORES["texto_sutil"],
+            anchor="w",
+            wraplength=self.largura_conteudo(60),
+            justify="left",
+        ).pack(fill="x", pady=(3, 0))
+        return cabecalho
+
+    def largura_conteudo(self, margem=0):
+        """Calcula uma largura de texto segura para o painel atual."""
+        largura = self.painel_conteudo.winfo_width()
+        if largura <= 1:
+            largura_sidebar = self.sidebar.winfo_width()
+            if largura_sidebar <= 1:
+                largura_sidebar = int(self.sidebar.cget("width"))
+            largura = self.master.winfo_width() - largura_sidebar
+        return max(largura - margem, 200)
+
+    def id_usuario(self):
+        if not isinstance(self.usuario, dict):
+            return None
+        usuario_id = self.usuario.get("id")
+        return usuario_id if isinstance(usuario_id, int) and usuario_id > 0 else None
+
+    def carregar_dados_clinicos(self):
+        usuario_id = self.id_usuario()
+        if usuario_id is None:
+            return
+        try:
+            self.gestacao = self.repositorio.obter_gestacao_usuario(usuario_id)
+            self.registros_clinicos = (
+                self.repositorio.listar_sinais_vitais_usuario(usuario_id)
+            )
+            self.consultas = self.repositorio.listar_consultas_gestante(
+                usuario_id
+            )
+            self.vacinas = self.repositorio.listar_vacinas_gestante(usuario_id)
+            self.erro_dados = None
+        except (DatabaseConnectionError, mysql.connector.Error) as erro:
+            self.logger.error(
+                "Falha ao carregar dados da gestante: tipo=%s mysql_errno=%s "
+                "sqlstate=%s",
+                type(erro).__name__,
+                getattr(erro, "errno", None),
+                getattr(erro, "sqlstate", None),
+            )
+            self.erro_dados = (
+                "Não foi possível carregar os dados do MySQL. "
+                "Verifique a conexão e tente novamente."
+            )
+            self.gestacao = None
+            self.registros_clinicos = []
+            self.consultas = []
+            self.vacinas = []
+
+    def criar_botao_menu(self, texto, nome_aba):
+        """Mantém compatibilidade com chamadas antigas de criação de navegação."""
+        return self.sidebar.buttons[nome_aba]
 
     def limpar_painel(self):
         """Limpa o lado direito antes de desenhar a nova aba"""
@@ -192,18 +286,7 @@ class TelaDashboard:
     def mudar_aba(self, nome_aba):
         self.limpar_painel()
 
-        # Reseta as cores dos botões e destaca só o ativo
-        botoes = {
-            "inicio": self.btn_inicio,
-            "caderneta": self.btn_caderneta,
-            "ia": self.btn_ia,
-            "monitoramento": self.btn_monitoramento,
-        }
-        for nome, botao in botoes.items():
-            if nome == nome_aba:
-                botao.configure(fg_color="#ff6b8b", text_color="white")
-            else:
-                botao.configure(fg_color="transparent", text_color="#ba4b6e")
+        self.sidebar.set_active(nome_aba)
 
         if nome_aba == "inicio":
             self.carregar_inicio()
@@ -220,77 +303,426 @@ class TelaDashboard:
             return f"Olá, {self.usuario['nome'].split()[0].title()}! 👋"
         return "Olá, Mamãe! 👋"
 
+    def mostrar_aviso_demonstracao(self):
+        if self.registros_clinicos and self.erro_dados is None:
+            return
+
+        aviso = ctk.CTkFrame(
+            self.painel_conteudo,
+            fg_color="#fff8ed" if self.erro_dados else self.CORES["rosa_claro"],
+            border_color="#f2dfb6" if self.erro_dados else self.CORES["rosa_borda"],
+            border_width=1,
+            corner_radius=12,
+        )
+        aviso.pack(fill="x", padx=30, pady=(0, 14))
+        ctk.CTkLabel(
+            aviso,
+            text=(
+                "NÃO FOI POSSÍVEL CARREGAR OS DADOS"
+                if self.erro_dados
+                else "AINDA NÃO HÁ MEDIÇÕES PESSOAIS"
+            ),
+            font=("Segoe UI", 10, "bold"),
+            text_color=self.CORES["rosa_escuro"],
+            anchor="w",
+        ).pack(fill="x", padx=15, pady=(10, 2))
+        ctk.CTkLabel(
+            aviso,
+            text=self.erro_dados
+            or (
+                "Os registros serão salvos no MySQL. "
+                "Use “Registrar medição” para adicionar sinais vitais reais."
+                if self.id_usuario() is not None
+                else "Entre em uma conta para consultar e registrar dados no MySQL."
+            ),
+            font=("Segoe UI", 11),
+            text_color=self.CORES["texto_sutil"],
+            anchor="w",
+            wraplength=self.largura_conteudo(60),
+        ).pack(fill="x", padx=15, pady=(0, 10))
+
     # --- ABA 0: INÍCIO ---
     def carregar_inicio(self):
-        # Saudação
-        ctk.CTkLabel(
+        self.criar_cabecalho_pagina(
+            self.saudacao(),
+            "Um espaço para acompanhar sua jornada com mais tranquilidade.",
+        )
+
+        self.mostrar_aviso_demonstracao()
+
+        acao = ctk.CTkFrame(
             self.painel_conteudo,
-            text=self.saudacao(),
-            font=("Arial", 24, "bold"),
-            text_color="#ba4b6e",
-            anchor="w"
-        ).pack(fill="x", padx=25, pady=(25, 0))
+            fg_color="transparent",
+        )
+        acao.pack(fill="x", padx=30, pady=(0, 12))
         ctk.CTkLabel(
+            acao,
+            text="Resumo do seu acompanhamento",
+            font=("Segoe UI", 15, "bold"),
+            text_color=self.CORES["texto"],
+        ).pack(side="left", anchor="center")
+        ctk.CTkButton(
+            acao,
+            text="＋ Registrar medição",
+            height=36,
+            corner_radius=10,
+            fg_color=self.CORES["rosa"],
+            hover_color=self.CORES["rosa_escuro"],
+            font=("Segoe UI", 11, "bold"),
+            command=self.abrir_formulario_medicao,
+        ).pack(side="right")
+
+        card_progresso = ctk.CTkFrame(
             self.painel_conteudo,
-            text="Como você está se sentindo hoje?",
-            font=("Arial", 13),
-            text_color="gray",
-            anchor="w"
-        ).pack(fill="x", padx=25, pady=(0, 15))
+            fg_color=self.CORES["superficie"],
+            border_color=self.CORES["rosa_borda"],
+            border_width=1,
+            corner_radius=18,
+        )
+        card_progresso.pack(fill="x", padx=30, pady=(0, 14))
 
-        # Card de progresso da gestação
-        card_progresso = ctk.CTkFrame(self.painel_conteudo, fg_color="#feebf1", corner_radius=12)
-        card_progresso.pack(fill="x", padx=25, pady=(0, 15))
+        data_parto = (
+            self.gestacao.get("data_provavel_parto")
+            if self.gestacao
+            else None
+        )
+        data_concepcao = (
+            self.gestacao.get("data_provavel_concepcao")
+            if self.gestacao
+            else None
+        )
+        topo_progresso = ctk.CTkFrame(
+            card_progresso,
+            fg_color="transparent",
+        )
+        topo_progresso.pack(fill="x", padx=20, pady=(15, 0))
+        ctk.CTkLabel(
+            topo_progresso,
+            text=(
+                self.formatar_data(data_parto)
+                if data_parto
+                else "Sem gestação cadastrada"
+            ),
+            font=("Segoe UI", 23, "bold"),
+            text_color=self.CORES["texto"],
+        ).pack(side="left")
+        ctk.CTkLabel(
+            topo_progresso,
+            text=(
+                self.gestacao.get("tipo_sanguineo") or "Tipo sanguíneo não informado"
+                if self.gestacao
+                else "Aguardando dados"
+            ),
+            font=("Segoe UI", 10, "bold"),
+            text_color=self.CORES["rosa_escuro"],
+            fg_color=self.CORES["rosa_claro"],
+            corner_radius=10,
+        ).pack(side="right", padx=2, pady=5, ipadx=10, ipady=5)
 
-        ctk.CTkLabel(card_progresso, text="24 semanas e 3 dias", font=("Arial", 20, "bold"), text_color="#ba4b6e", anchor="w").pack(fill="x", padx=20, pady=(15, 0))
-        ctk.CTkLabel(card_progresso, text="2º Trimestre", font=("Arial", 12), text_color="#d67493", anchor="w").pack(fill="x", padx=20)
+        ctk.CTkLabel(
+            card_progresso,
+        text=(
+            f"Data provável de concepção: {self.formatar_data(data_concepcao)}"
+            if data_concepcao
+            else (
+                "Data provável do parto cadastrada no MySQL."
+                if data_parto
+                else "As datas da gestação aparecerão quando estiverem cadastradas."
+            )
+        ),
+            font=("Segoe UI", 10),
+            text_color=self.CORES["texto_sutil"],
+            anchor="w",
+        ).pack(fill="x", padx=20, pady=(0, 15))
 
-        barra = ctk.CTkProgressBar(card_progresso, progress_color="#ff6b8b", fg_color="white", height=10)
-        barra.pack(fill="x", padx=20, pady=(10, 5))
-        barra.set(0.6)
-
-        ctk.CTkLabel(card_progresso, text="Você já percorreu 60% da jornada!", font=("Arial", 11), text_color="#d67493", anchor="w").pack(fill="x", padx=20, pady=(0, 15))
-
-        # 3 cards de resumo (próxima consulta, batimento do bebê, peso)
+        registro_atual = (
+        self.registros_clinicos[-1]
+        if self.registros_clinicos
+        else None
+        )
+        consultas_futuras = [
+        consulta
+        for consulta in self.consultas
+        if consulta.get("situacao") == "agendado"
+        and consulta.get("data_consulta") is not None
+        and consulta["data_consulta"] >= date.today()
+        ]
+        proxima_consulta = min(
+        consultas_futuras,
+        key=lambda consulta: (
+            consulta.get("data_consulta"),
+            consulta.get("horario") or "",
+        ),
+        default=None,
+        )
         linha_cards = ctk.CTkFrame(self.painel_conteudo, fg_color="transparent")
-        linha_cards.pack(fill="x", padx=25, pady=(0, 15))
+        linha_cards.pack(fill="x", padx=25, pady=(0, 14))
         for coluna in range(3):
             linha_cards.columnconfigure(coluna, weight=1)
+        largura_resumo_card = max(
+            (self.largura_conteudo(50) // 3) - 12,
+            100,
+        )
 
         resumos = [
-            ("📅 Próxima consulta", "22/Out", "14:00"),
-            ("❤️ Batimento do bebê", "145", "bpm"),
-            ("⚖️ Peso", "68,2", "kg"),
+            (
+                "📅 Próxima consulta",
+                (
+                    f'{self.formatar_data(proxima_consulta["data_consulta"])}'
+                    + (
+                        f' às {proxima_consulta["horario"]}'
+                        if proxima_consulta.get("horario")
+                        else ""
+                    )
+                    if proxima_consulta
+                    else "Não informada"
+                ),
+                "Consulta vinculada ao seu cadastro"
+                if proxima_consulta
+                else "Nenhuma consulta agendada no MySQL",
+            ),
+            (
+                "🩺 Última pressão",
+                (
+                    f'{registro_atual["pa_sistolica"]}/'
+                    f'{registro_atual["pa_diastolica"]} mmHg'
+                    if registro_atual
+                    else "—"
+                ),
+                "Registro manual no MySQL"
+                if registro_atual
+                else "Sem sinais vitais registrados",
+            ),
+            (
+                "💓 Frequência cardíaca",
+                f'{registro_atual["bpm"]} BPM' if registro_atual else "—",
+                "Último registro disponível"
+                if registro_atual
+                else "Sem sinais vitais registrados",
+            ),
         ]
         for coluna, (titulo, valor, detalhe) in enumerate(resumos):
-            card = ctk.CTkFrame(linha_cards, fg_color="#fff5f7", border_color="#fcd0df", border_width=1, corner_radius=12)
-            card.grid(row=0, column=coluna, padx=5, sticky="nsew")
-            ctk.CTkLabel(card, text=titulo, font=("Arial", 11, "bold"), text_color="#ba4b6e").pack(pady=(12, 2))
-            ctk.CTkLabel(card, text=valor, font=("Arial", 20, "bold"), text_color="#ff6b8b").pack()
-            ctk.CTkLabel(card, text=detalhe, font=("Arial", 11), text_color="gray").pack(pady=(0, 12))
-
-        # Perguntas rápidas para o Assistente IA
-        ctk.CTkLabel(
-            self.painel_conteudo,
-            text="Pergunte à Assistente IA",
-            font=("Arial", 14, "bold"),
-            text_color="#ba4b6e",
-            anchor="w"
-        ).pack(fill="x", padx=25, pady=(5, 5))
-
-        area_perguntas = ctk.CTkFrame(self.painel_conteudo, fg_color="transparent")
-        area_perguntas.pack(fill="x", padx=25)
-        for pergunta in self.PERGUNTAS_RAPIDAS:
-            ctk.CTkButton(
-                area_perguntas,
-                text=pergunta,
-                fg_color="#feebf1",
-                text_color="#ba4b6e",
-                hover_color="#fcd0df",
+            card = ctk.CTkFrame(
+                linha_cards,
+                fg_color=self.CORES["superficie"],
+                border_color=self.CORES["rosa_borda"],
+                border_width=1,
                 corner_radius=15,
-                height=30,
-                command=lambda p=pergunta: self.perguntar_pela_inicio(p)
-            ).pack(side="left", padx=(0, 8))
+            )
+            card.grid(row=0, column=coluna, padx=5, sticky="nsew")
+            ctk.CTkLabel(
+                card,
+                text=titulo,
+                font=("Segoe UI", 10, "bold"),
+                text_color=self.CORES["texto_sutil"],
+                wraplength=largura_resumo_card,
+            ).pack(fill="x", padx=11, pady=(12, 4))
+            ctk.CTkLabel(
+                card,
+                text=valor,
+                font=("Segoe UI", 20, "bold"),
+                text_color=self.CORES["rosa_escuro"],
+            ).pack(anchor="w", padx=11)
+            ctk.CTkLabel(
+                card,
+                text=detalhe,
+                font=("Segoe UI", 10),
+                text_color=self.CORES["texto_sutil"],
+            ).pack(anchor="w", padx=11, pady=(1, 12))
+
+        area_perguntas = ctk.CTkFrame(
+            self.painel_conteudo,
+            fg_color=self.CORES["superficie"],
+            border_color=self.CORES["rosa_borda"],
+            border_width=1,
+            corner_radius=15,
+        )
+        area_perguntas.pack(fill="x", padx=30, pady=(0, 20))
+        ctk.CTkLabel(
+            area_perguntas,
+            text="Quer conversar com a assistente?",
+            font=("Segoe UI", 13, "bold"),
+            text_color=self.CORES["texto"],
+            anchor="w",
+        ).pack(fill="x", padx=15, pady=(12, 7))
+        botoes_perguntas = ctk.CTkFrame(
+            area_perguntas,
+            fg_color="transparent",
+        )
+        botoes_perguntas.pack(fill="x", padx=12, pady=(0, 12))
+        for indice, pergunta in enumerate(self.PERGUNTAS_RAPIDAS):
+            ctk.CTkButton(
+                botoes_perguntas,
+                text=pergunta,
+                fg_color=self.CORES["rosa_claro"],
+                text_color=self.CORES["rosa_escuro"],
+                hover_color="#f8e1e9",
+                border_width=1,
+                border_color=self.CORES["rosa_borda"],
+                corner_radius=10,
+                height=34,
+                font=("Segoe UI", 10),
+                command=lambda p=pergunta: self.perguntar_pela_inicio(p),
+            ).grid(
+                row=indice // 2,
+                column=indice % 2,
+                padx=3,
+                pady=3,
+                sticky="ew",
+            )
+        botoes_perguntas.columnconfigure(0, weight=1)
+        botoes_perguntas.columnconfigure(1, weight=1)
+
+    @staticmethod
+    def formatar_data(data_iso):
+        if isinstance(data_iso, datetime):
+            return data_iso.strftime("%d/%m/%Y")
+        if isinstance(data_iso, date):
+            return data_iso.strftime("%d/%m/%Y")
+        if data_iso is None:
+            return "Não informada"
+        try:
+            return datetime.strptime(str(data_iso)[:10], "%Y-%m-%d").strftime(
+                "%d/%m/%Y"
+            )
+        except ValueError:
+            return str(data_iso)
+
+    def abrir_formulario_medicao(self):
+        janela = ctk.CTkToplevel(self.master)
+        janela.title("Registrar sinais vitais")
+        largura = max(320, min(480, janela.winfo_screenwidth() - 40))
+        altura = max(400, min(610, janela.winfo_screenheight() - 70))
+        pos_x = max((janela.winfo_screenwidth() - largura) // 2, 0)
+        pos_y = max((janela.winfo_screenheight() - altura) // 2, 0)
+        janela.geometry(f"{largura}x{altura}+{pos_x}+{pos_y}")
+        janela.minsize(min(largura, 360), min(altura, 420))
+        janela.configure(fg_color=self.CORES["fundo"])
+        janela.transient(self.master)
+        janela.grab_set()
+
+        ctk.CTkLabel(
+            janela,
+            text="Registrar sinais vitais",
+            font=("Segoe UI", 20, "bold"),
+            text_color=self.CORES["texto"],
+        ).pack(fill="x", padx=22, pady=(18, 3))
+        ctk.CTkLabel(
+            janela,
+            text=(
+                "Informe somente valores medidos. O registro será salvo no "
+                "MySQL com origem identificada como entrada manual."
+            ),
+            font=("Segoe UI", 10),
+            text_color=self.CORES["texto_sutil"],
+            wraplength=max(largura - 48, 220),
+            anchor="w",
+            justify="left",
+        ).pack(fill="x", padx=22, pady=(0, 12))
+
+        formulario = ctk.CTkScrollableFrame(
+            janela,
+            fg_color=self.CORES["superficie"],
+            border_color=self.CORES["rosa_borda"],
+            border_width=1,
+            corner_radius=15,
+            scrollbar_button_color="#e6c4d1",
+            scrollbar_button_hover_color=self.CORES["rosa"],
+        )
+        formulario.pack(fill="both", expand=True, padx=18, pady=(0, 10))
+
+        campos = {}
+        for chave, rotulo, exemplo in (
+            ("bpm", "Frequência cardíaca (BPM)", "78"),
+            ("pa_sistolica", "Pressão sistólica (mmHg)", "120"),
+            ("pa_diastolica", "Pressão diastólica (mmHg)", "80"),
+            ("spo2", "Saturação de oxigênio (%)", "98"),
+            ("temperatura", "Temperatura (°C)", "36.6"),
+        ):
+            ctk.CTkLabel(
+                formulario,
+                text=rotulo,
+                font=("Segoe UI", 11, "bold"),
+                text_color=self.CORES["texto"],
+                anchor="w",
+            ).pack(fill="x", padx=16, pady=(12, 4))
+            campo = ctk.CTkEntry(
+                formulario,
+                placeholder_text=exemplo,
+                fg_color="#fbf9fb",
+                border_color=self.CORES["rosa_borda"],
+                corner_radius=10,
+                height=38,
+                font=("Segoe UI", 11),
+            )
+            campo.pack(fill="x", padx=16, pady=(0, 3))
+            campos[chave] = campo
+        self.campos_medicao = campos
+
+        def salvar():
+            usuario_id = self.id_usuario()
+            if usuario_id is None:
+                messagebox.showerror(
+                    "Conta necessária",
+                    "Entre em uma conta de gestante para salvar sinais vitais.",
+                    parent=janela,
+                )
+                return
+
+            try:
+                if any(not campo.get().strip() for campo in campos.values()):
+                    raise ValueError("Preencha todos os sinais vitais.")
+                valores = {
+                    "bpm": int(campos["bpm"].get().strip()),
+                    "pa_sistolica": int(
+                        campos["pa_sistolica"].get().strip()
+                    ),
+                    "pa_diastolica": int(
+                        campos["pa_diastolica"].get().strip()
+                    ),
+                    "spo2": campos["spo2"].get().strip().replace(",", "."),
+                    "temperatura": (
+                        campos["temperatura"].get().strip().replace(",", ".")
+                    ),
+                }
+                self.repositorio.registrar_sinais_vitais(
+                    usuario_id=usuario_id,
+                    **valores,
+                )
+            except ValueError as erro:
+                messagebox.showerror("Dados inválidos", str(erro), parent=janela)
+                return
+            except (DatabaseConnectionError, mysql.connector.Error) as erro:
+                self.logger.error(
+                    "Falha ao salvar sinais vitais: tipo=%s mysql_errno=%s "
+                    "sqlstate=%s",
+                    type(erro).__name__,
+                    getattr(erro, "errno", None),
+                    getattr(erro, "sqlstate", None),
+                )
+                messagebox.showerror(
+                    "Falha ao salvar",
+                    "Não foi possível salvar os sinais vitais no MySQL. "
+                    "Tente novamente.",
+                    parent=janela,
+                )
+                return
+
+            self.carregar_dados_clinicos()
+            janela.destroy()
+            self.mudar_aba("inicio")
+
+        ctk.CTkButton(
+            janela,
+            text="Salvar registro",
+            height=40,
+            corner_radius=10,
+            fg_color=self.CORES["rosa"],
+            hover_color=self.CORES["rosa_escuro"],
+            font=("Segoe UI", 11, "bold"),
+            command=salvar,
+        ).pack(fill="x", padx=18, pady=(0, 16))
+        return janela
 
     def perguntar_pela_inicio(self, pergunta):
         """Abre a aba da IA e já envia a pergunta escolhida"""
@@ -299,99 +731,468 @@ class TelaDashboard:
 
     # --- ABA 1: CADERNETA DIGITAL ---
     def carregar_caderneta(self):
-        # Cabeçalho com o progresso gestacional
-        topo = ctk.CTkFrame(self.painel_conteudo, fg_color="#feebf1", height=80, corner_radius=12)
-        topo.pack(fill="x", padx=25, pady=(25, 15))
-        topo.pack_propagate(False)
+        self.criar_cabecalho_pagina(
+            "Caderneta Digital",
+            "Registros disponíveis no MySQL e conteúdos educativos claramente identificados.",
+        )
+        self.mostrar_aviso_caderneta()
 
-        bloco_esq = ctk.CTkFrame(topo, fg_color="transparent")
-        bloco_esq.pack(side="left", padx=20)
-        ctk.CTkLabel(bloco_esq, text="Minha Gestação", font=("Arial", 16, "bold"), text_color="#ba4b6e").pack(anchor="w", pady=(16, 0))
-        ctk.CTkLabel(bloco_esq, text="Parto previsto: 31/01/2027", font=("Arial", 11), text_color="#d67493").pack(anchor="w")
-        ctk.CTkLabel(topo, text="24 semanas e 3 dias", font=("Arial", 18, "bold"), text_color="#ff6b8b").pack(side="right", padx=20)
+        lista = ctk.CTkScrollableFrame(
+            self.painel_conteudo,
+            fg_color="transparent",
+            scrollbar_button_color="#e6c4d1",
+            scrollbar_button_hover_color=self.CORES["rosa"],
+        )
+        lista.pack(fill="both", expand=True, padx=25, pady=(0, 15))
+        largura_painel = self.largura_conteudo()
+        colunas = (
+            3 if self.master.winfo_width() >= 1450
+            else 2 if largura_painel >= 700
+            else 1
+        )
+        largura_cartao = max(
+            (self.largura_conteudo(50) - 10 * colunas) // colunas,
+            180,
+        )
+        wrap_titulo = max(min(largura_cartao - 80, 230), 110)
+        wrap_resumo = max(largura_cartao - 24, 120)
+        for coluna in range(colunas):
+            lista.columnconfigure(coluna, weight=1)
 
-        # Lista dos itens da caderneta
-        lista = ctk.CTkScrollableFrame(self.painel_conteudo, fg_color="transparent")
-        lista.pack(fill="both", expand=True, padx=20, pady=(0, 15))
+        cartao_pessoal = ctk.CTkFrame(
+            lista,
+            fg_color=self.CORES["superficie"],
+            border_color=self.CORES["rosa_borda"],
+            border_width=1,
+            corner_radius=15,
+        )
+        cartao_pessoal.grid(
+            row=0,
+            column=0,
+            columnspan=colunas,
+            sticky="ew",
+            padx=5,
+            pady=5,
+        )
+        ctk.CTkLabel(
+            cartao_pessoal,
+            text="Informações pessoais disponíveis",
+            font=("Segoe UI", 13, "bold"),
+            text_color=self.CORES["texto"],
+            anchor="w",
+        ).pack(fill="x", padx=15, pady=(12, 4))
 
-        for item in self.CADERNETA:
-            linha = ctk.CTkFrame(lista, fg_color="#fff5f7", border_color="#fcd0df", border_width=1, corner_radius=10)
-            linha.pack(fill="x", pady=4, padx=5)
-            linha.columnconfigure(1, weight=1)
+        informacoes = ctk.CTkFrame(cartao_pessoal, fg_color="transparent")
+        informacoes.pack(fill="x", padx=8, pady=(0, 10))
+        colunas_pessoais = min(3, colunas)
+        for coluna in range(colunas_pessoais):
+            informacoes.columnconfigure(coluna, weight=1)
 
-            ctk.CTkLabel(linha, text=item["icone"], font=("Arial", 22)).grid(row=0, column=0, rowspan=2, padx=(15, 10), pady=10)
-            ctk.CTkLabel(linha, text=item["titulo"], font=("Arial", 14, "bold"), text_color="#ba4b6e", anchor="w").grid(row=0, column=1, sticky="w", pady=(10, 0))
-            ctk.CTkLabel(linha, text=item["resumo"], font=("Arial", 11), text_color="gray", anchor="w").grid(row=1, column=1, sticky="w", pady=(0, 10))
+        gestacao_texto = (
+            f'Data provável do parto: '
+            f'{self.formatar_data(self.gestacao["data_provavel_parto"])}\n'
+            f'Data provável de concepção: '
+            f'{self.formatar_data(self.gestacao["data_provavel_concepcao"])}\n'
+            f'Tipo sanguíneo: {self.gestacao.get("tipo_sanguineo") or "Não informado"}'
+            if self.gestacao
+            else "Nenhuma gestação pessoal cadastrada no MySQL."
+        )
+        consultas_texto = "\n".join(
+            (
+                f'{self.formatar_data(item.get("data_consulta"))}'
+                + (
+                    f' às {item["horario"]}'
+                    if item.get("horario")
+                    else ""
+                )
+                + f' • {item.get("situacao", "Sem situação")}'
+            )
+            for item in self.consultas[:3]
+        ) or "Nenhuma consulta pessoal registrada no MySQL."
+        vacinas_texto = "\n".join(
+            (
+                f'{item.get("nome", "Vacina")}'
+                + (
+                    f' • {self.formatar_data(item["data_vacina"])}'
+                    if item.get("data_vacina")
+                    else " • sem data registrada"
+                )
+            )
+            for item in self.vacinas[:3]
+        ) or "Nenhuma vacina pessoal registrada no MySQL."
+
+        for coluna, (titulo, texto) in enumerate(
+            (
+                ("Gestação", gestacao_texto),
+                ("Consultas", consultas_texto),
+                ("Vacinas", vacinas_texto),
+            )
+        ):
+            secao = ctk.CTkFrame(
+                informacoes,
+                fg_color=self.CORES["rosa_claro"],
+                corner_radius=11,
+            )
+            secao.grid(
+                row=coluna // colunas_pessoais,
+                column=coluna % colunas_pessoais,
+                sticky="nsew",
+                padx=4,
+                pady=4,
+            )
+            ctk.CTkLabel(
+                secao,
+                text=titulo,
+                font=("Segoe UI", 11, "bold"),
+                text_color=self.CORES["rosa_escuro"],
+                anchor="w",
+            ).pack(fill="x", padx=10, pady=(9, 3))
+            ctk.CTkLabel(
+                secao,
+                text=texto,
+                font=("Segoe UI", 10),
+                text_color=self.CORES["texto"],
+                anchor="w",
+                justify="left",
+                wraplength=max(
+                    largura_painel // colunas_pessoais - 35,
+                    150,
+                ),
+            ).pack(fill="x", padx=10, pady=(0, 9))
+
+        for indice, item in enumerate(self.CADERNETA):
+            linha = ctk.CTkFrame(
+                lista,
+                fg_color=self.CORES["superficie"],
+                border_color=self.CORES["rosa_borda"],
+                border_width=1,
+                corner_radius=15,
+            )
+            linha.grid(
+                row=1 + indice // colunas,
+                column=indice % colunas,
+                sticky="nsew",
+                padx=5,
+                pady=5,
+            )
+            linha.grid_columnconfigure(1, weight=1)
+            ctk.CTkLabel(
+                linha,
+                text=item["icone"],
+                font=("Segoe UI Emoji", 20),
+                fg_color=self.CORES["rosa_claro"],
+                corner_radius=11,
+                width=42,
+                height=42,
+            ).grid(row=0, column=0, padx=(12, 8), pady=(12, 7), sticky="nw")
+            ctk.CTkLabel(
+                linha,
+                text=item["titulo"],
+                font=("Segoe UI", 12, "bold"),
+                text_color=self.CORES["texto"],
+                anchor="w",
+                wraplength=wrap_titulo,
+                justify="left",
+            ).grid(row=0, column=1, sticky="ew", padx=(0, 12), pady=(13, 5))
+            ctk.CTkLabel(
+                linha,
+                text=item["resumo"],
+                font=("Segoe UI", 10),
+                text_color=self.CORES["texto_sutil"],
+                anchor="w",
+                wraplength=wrap_resumo,
+                justify="left",
+            ).grid(row=1, column=0, columnspan=2, sticky="ew", padx=12)
             ctk.CTkButton(
-                linha, text="Abrir ›", width=70, height=30,
-                fg_color="#ff6b8b", hover_color="#e05372",
-                command=lambda i=item: self.abrir_item_caderneta(i)
-            ).grid(row=0, column=2, rowspan=2, padx=15)
+                linha,
+                text="Abrir conteúdo  ›",
+                height=32,
+                corner_radius=9,
+                fg_color=self.CORES["rosa_claro"],
+                text_color=self.CORES["rosa_escuro"],
+                hover_color="#f8e1e9",
+                font=("Segoe UI", 10, "bold"),
+                command=lambda i=item: self.abrir_item_caderneta(i),
+            ).grid(row=2, column=0, columnspan=2, sticky="ew", padx=12, pady=12)
 
     def abrir_item_caderneta(self, item):
         """Mostra o conteúdo de um item da caderneta, com botão para voltar à lista"""
         self.limpar_painel()
 
-        cabecalho = ctk.CTkFrame(self.painel_conteudo, fg_color="transparent")
-        cabecalho.pack(fill="x", padx=25, pady=(25, 10))
-        ctk.CTkButton(
-            cabecalho, text="← Voltar", width=80, height=30,
-            fg_color="#feebf1", text_color="#ba4b6e", hover_color="#fcd0df",
-            command=self.voltar_caderneta
-        ).pack(side="left")
-        ctk.CTkLabel(cabecalho, text=f'{item["icone"]} {item["titulo"]}', font=("Arial", 18, "bold"), text_color="#ba4b6e").pack(side="left", padx=15)
+        self.mostrar_aviso_caderneta()
 
-        conteudo = ctk.CTkScrollableFrame(self.painel_conteudo, fg_color="#f8fafc", border_color="#e2e8f0", border_width=1, corner_radius=12)
-        conteudo.pack(fill="both", expand=True, padx=25, pady=(0, 10))
+        cabecalho = ctk.CTkFrame(self.painel_conteudo, fg_color="transparent")
+        cabecalho.pack(fill="x", padx=30, pady=(24, 12))
+        ctk.CTkButton(
+            cabecalho,
+            text="← Voltar",
+            width=88,
+            height=34,
+            corner_radius=10,
+            fg_color=self.CORES["rosa_claro"],
+            text_color=self.CORES["rosa_escuro"],
+            hover_color="#f8e1e9",
+            command=self.voltar_caderneta,
+        ).pack(side="left")
+        ctk.CTkLabel(
+            cabecalho,
+            text=f'{item["icone"]} {item["titulo"]}',
+            font=("Segoe UI", 19, "bold"),
+            text_color=self.CORES["texto"],
+        ).pack(side="left", padx=15)
+
+        conteudo = ctk.CTkScrollableFrame(
+            self.painel_conteudo,
+            fg_color=self.CORES["superficie"],
+            border_color=self.CORES["rosa_borda"],
+            border_width=1,
+            corner_radius=16,
+        )
+        conteudo.pack(fill="both", expand=True, padx=30, pady=(0, 12))
 
         for titulo_secao, linhas in item["secoes"]:
-            ctk.CTkLabel(conteudo, text=titulo_secao, font=("Arial", 14, "bold"), text_color="#ba4b6e", anchor="w").pack(fill="x", padx=15, pady=(12, 4))
+            cartao_secao = ctk.CTkFrame(
+                conteudo,
+                fg_color=self.CORES["rosa_claro"],
+                border_color=self.CORES["rosa_borda"],
+                border_width=1,
+                corner_radius=13,
+            )
+            cartao_secao.pack(fill="x", padx=12, pady=(12, 4))
+            ctk.CTkLabel(
+                cartao_secao,
+                text=titulo_secao,
+                font=("Segoe UI", 13, "bold"),
+                text_color=self.CORES["rosa_escuro"],
+                anchor="w",
+            ).pack(fill="x", padx=14, pady=(12, 6))
             for linha in linhas:
-                ctk.CTkLabel(conteudo, text=f"• {linha}", font=("Arial", 12), text_color="#4a5568", anchor="w", justify="left", wraplength=380).pack(fill="x", padx=25, pady=2)
+                ctk.CTkLabel(
+                    cartao_secao,
+                    text=f"•  {linha}",
+                    font=("Segoe UI", 12),
+                    text_color=self.CORES["texto"],
+                    anchor="w",
+                    justify="left",
+                    wraplength=self.largura_conteudo(90),
+                ).pack(fill="x", padx=15, pady=4)
+            ctk.CTkFrame(
+                cartao_secao,
+                height=4,
+                fg_color="transparent",
+            ).pack()
 
         ctk.CTkLabel(
             self.painel_conteudo,
-            text="Informações gerais e de exemplo. Siga sempre a orientação do seu pré-natalista.",
-            font=("Arial", 10), text_color="gray"
-        ).pack(pady=(0, 12))
+            text="Conteúdo educativo geral; não substitui a orientação do seu pré-natalista.",
+            font=("Segoe UI", 10),
+            text_color=self.CORES["texto_sutil"],
+        ).pack(pady=(0, 14))
 
     def voltar_caderneta(self):
         self.limpar_painel()
         self.carregar_caderneta()
 
+    def mostrar_aviso_caderneta(self):
+        aviso = ctk.CTkFrame(
+            self.painel_conteudo,
+            fg_color=self.CORES["rosa_claro"],
+            border_color=self.CORES["rosa_borda"],
+            border_width=1,
+            corner_radius=12,
+        )
+        aviso.pack(fill="x", padx=30, pady=(0, 14))
+        ctk.CTkLabel(
+            aviso,
+            text="CONTEÚDO EDUCATIVO GERAL",
+            font=("Segoe UI", 10, "bold"),
+            text_color=self.CORES["rosa_escuro"],
+            anchor="w",
+        ).pack(fill="x", padx=15, pady=(10, 2))
+        ctk.CTkLabel(
+            aviso,
+            text=(
+                "Estas informações não são consultas, exames ou dados "
+                "pessoais da sua gestação."
+            ),
+            font=("Segoe UI", 11),
+            text_color=self.CORES["texto_sutil"],
+            anchor="w",
+            wraplength=self.largura_conteudo(60),
+        ).pack(fill="x", padx=15, pady=(0, 10))
+
     # --- ABA 2: CHAT ASSISTENTE IA ---
     def carregar_assistente_ia(self):
-        ctk.CTkLabel(self.painel_conteudo, text="Conversar com a Assistente IA", font=("Arial", 20, "bold"), text_color="#ba4b6e").pack(pady=(20, 10))
+        self.criar_cabecalho_pagina(
+            "Assistente IA",
+            "Respostas automáticas com conteúdo informativo predefinido; "
+            "este recurso não se conecta a um serviço externo de IA.",
+        )
 
-        self.caixa_chat = ctk.CTkTextbox(self.painel_conteudo, fg_color="#f8fafc", border_color="#e2e8f0", border_width=1, corner_radius=12)
-        self.caixa_chat.pack(fill="both", expand=True, padx=25, pady=10)
-        self.caixa_chat.insert("end", "IA Farmar Baby: Olá! Sou sua assistente de saúde virtual da Farmar Baby. Como posso te ajudar com sua gestação hoje?\n\n")
+        aviso = ctk.CTkLabel(
+            self.painel_conteudo,
+            text=(
+                "Guia automatizado com informações gerais; não substitui "
+                "avaliação médica. Em caso de urgência, procure atendimento "
+                "imediatamente ou ligue 192 (SAMU)."
+            ),
+            fg_color="#fff8ed",
+            text_color="#805b13",
+            corner_radius=12,
+            font=("Segoe UI", 11),
+            justify="left",
+            anchor="w",
+            wraplength=self.largura_conteudo(60),
+        )
+        aviso.pack(fill="x", padx=30, pady=(0, 14), ipady=10, ipadx=14)
+
+        cartao_chat = ctk.CTkFrame(
+            self.painel_conteudo,
+            fg_color=self.CORES["superficie"],
+            border_color=self.CORES["rosa_borda"],
+            border_width=1,
+            corner_radius=17,
+        )
+        cartao_chat.pack(fill="both", expand=True, padx=30, pady=(0, 14))
+        ctk.CTkLabel(
+            cartao_chat,
+            text="Conversa",
+            font=("Segoe UI", 13, "bold"),
+            text_color=self.CORES["texto"],
+            anchor="w",
+        ).pack(fill="x", padx=16, pady=(13, 5))
+        self.caixa_chat = ctk.CTkTextbox(
+            cartao_chat,
+            fg_color="#fbf9fb",
+            border_color="#f0e5ea",
+            border_width=1,
+            corner_radius=12,
+            font=("Segoe UI", 12),
+            text_color=self.CORES["texto"],
+        )
+        self.caixa_chat.pack(fill="both", expand=True, padx=14, pady=(0, 12))
+        self.caixa_chat.tag_config(
+            "assistente_titulo",
+            foreground=self.CORES["rosa_escuro"],
+            lmargin1=14,
+            lmargin2=14,
+            rmargin=90,
+            spacing1=10,
+        )
+        self.caixa_chat.tag_config(
+            "assistente_mensagem",
+            foreground=self.CORES["texto"],
+            background="#f4edf1",
+            lmargin1=14,
+            lmargin2=14,
+            rmargin=90,
+            spacing3=10,
+        )
+        self.caixa_chat.tag_config(
+            "gestante_titulo",
+            foreground=self.CORES["rosa_escuro"],
+            justify="right",
+            lmargin1=90,
+            lmargin2=90,
+            rmargin=14,
+            spacing1=10,
+        )
+        self.caixa_chat.tag_config(
+            "gestante_mensagem",
+            foreground=self.CORES["texto"],
+            background="#fbe8ef",
+            justify="right",
+            lmargin1=90,
+            lmargin2=90,
+            rmargin=14,
+            spacing3=10,
+        )
+        self.adicionar_mensagem_chat(
+            "Assistente Farmar Baby",
+            "Olá! Posso compartilhar informações gerais sobre a gestação. "
+            "Como posso ajudar?",
+            "assistente",
+        )
         self.caixa_chat.configure(state="disabled")
 
-        # Botões de sugestão de perguntas
-        area_sugestoes = ctk.CTkFrame(self.painel_conteudo, fg_color="transparent")
-        area_sugestoes.pack(fill="x", padx=25)
-        for pergunta in self.PERGUNTAS_RAPIDAS:
+        area_sugestoes = ctk.CTkFrame(
+            self.painel_conteudo,
+            fg_color="transparent",
+        )
+        area_sugestoes.pack(fill="x", padx=30)
+        ctk.CTkLabel(
+            area_sugestoes,
+            text="Perguntas rápidas",
+            font=("Segoe UI", 10, "bold"),
+            text_color=self.CORES["texto_sutil"],
+        ).pack(anchor="w", pady=(0, 5))
+        botoes_sugestoes = ctk.CTkFrame(
+            area_sugestoes,
+            fg_color="transparent",
+        )
+        botoes_sugestoes.pack(fill="x")
+        for indice, pergunta in enumerate(self.PERGUNTAS_RAPIDAS):
             ctk.CTkButton(
-                area_sugestoes,
+                botoes_sugestoes,
                 text=pergunta,
-                fg_color="#feebf1",
-                text_color="#ba4b6e",
-                hover_color="#fcd0df",
-                corner_radius=15,
-                height=28,
-                command=lambda p=pergunta: self.enviar_mensagem(p)
-            ).pack(side="left", padx=(0, 8))
+                fg_color=self.CORES["rosa_claro"],
+                text_color=self.CORES["rosa_escuro"],
+                hover_color="#f8e1e9",
+                border_width=1,
+                border_color=self.CORES["rosa_borda"],
+                corner_radius=10,
+                height=34,
+                font=("Segoe UI", 10),
+                command=lambda p=pergunta: self.enviar_mensagem(p),
+            ).grid(
+                row=indice // 2,
+                column=indice % 2,
+                sticky="ew",
+                padx=3,
+                pady=3,
+            )
+        botoes_sugestoes.columnconfigure(0, weight=1)
+        botoes_sugestoes.columnconfigure(1, weight=1)
 
-        barra_envio = ctk.CTkFrame(self.painel_conteudo, fg_color="transparent")
-        barra_envio.pack(fill="x", padx=25, pady=(10, 25))
+        barra_envio = ctk.CTkFrame(
+            self.painel_conteudo,
+            fg_color=self.CORES["superficie"],
+            border_color=self.CORES["rosa_borda"],
+            border_width=1,
+            corner_radius=14,
+        )
+        barra_envio.pack(fill="x", padx=30, pady=(10, 22))
 
-        self.campo_texto = ctk.CTkEntry(barra_envio, placeholder_text="Digite sua dúvida sobre a gestação...", fg_color="#f8fafc", border_color="#e2e8f0")
-        self.campo_texto.pack(side="left", fill="x", expand=True, padx=(0, 10))
+        self.campo_texto = ctk.CTkEntry(
+            barra_envio,
+            placeholder_text="Digite sua dúvida sobre a gestação...",
+            fg_color="#fbf9fb",
+            border_color="#f0e5ea",
+            corner_radius=10,
+            height=38,
+            font=("Segoe UI", 11),
+        )
+        self.campo_texto.pack(
+            side="left",
+            fill="x",
+            expand=True,
+            padx=(12, 8),
+            pady=10,
+        )
         self.campo_texto.bind("<Return>", lambda event: self.enviar_mensagem())
 
-        btn_enviar = ctk.CTkButton(barra_envio, text="Enviar", width=80, fg_color="#ff6b8b", hover_color="#e05372", command=self.enviar_mensagem)
-        btn_enviar.pack(side="right")
+        btn_enviar = ctk.CTkButton(
+            barra_envio,
+            text="Enviar",
+            width=88,
+            height=38,
+            corner_radius=10,
+            fg_color=self.CORES["rosa"],
+            hover_color=self.CORES["rosa_escuro"],
+            font=("Segoe UI", 11, "bold"),
+            command=self.enviar_mensagem,
+        )
+        btn_enviar.pack(side="right", padx=(0, 12), pady=10)
 
     def gerar_resposta(self, mensagem):
         """Procura uma palavra-chave na mensagem e devolve a resposta pronta"""
@@ -410,92 +1211,298 @@ class TelaDashboard:
         if not mensagem_usuario:
             return
 
-        self.caixa_chat.configure(state="normal")
-        self.caixa_chat.insert("end", f"Você: {mensagem_usuario}\n\n")
-        self.caixa_chat.insert("end", f"IA Farmar Baby: {self.gerar_resposta(mensagem_usuario)}\n\n")
+        self.adicionar_mensagem_chat("Você", mensagem_usuario, "gestante")
+        self.adicionar_mensagem_chat(
+            "Assistente Farmar Baby",
+            self.gerar_resposta(mensagem_usuario),
+            "assistente",
+        )
         self.campo_texto.delete(0, "end")
+
+    def adicionar_mensagem_chat(self, remetente, mensagem, tipo):
+        """Insere uma mensagem com estilo próprio para cada participante."""
+        self.caixa_chat.configure(state="normal")
+        self.caixa_chat.insert(
+            "end",
+            f"{remetente}\n",
+            f"{tipo}_titulo",
+        )
+        self.caixa_chat.insert(
+            "end",
+            f"{mensagem}\n\n",
+            f"{tipo}_mensagem",
+        )
         self.caixa_chat.configure(state="disabled")
         self.caixa_chat.see("end")
 
     # --- ABA 3: MONITORAMENTO DE SINAIS VITAIS ---
     def criar_bloco_vital(self, pai, linha, coluna, titulo, valor, estado):
-        """Cria um bloco de sinal vital (evita repetir o mesmo código 4 vezes)"""
-        bloco = ctk.CTkFrame(pai, fg_color="#fff5f7", border_color="#fcd0df", border_width=1, corner_radius=12)
+        """Cria um cartão de medição com título, valor e contexto."""
+        colunas = 4 if self.master.winfo_width() >= 1500 else 2
+        largura_texto = max(
+            min(self.largura_conteudo(44) // colunas - 30, 250),
+            120,
+        )
+        bloco = ctk.CTkFrame(
+            pai,
+            fg_color=self.CORES["superficie"],
+            border_color=self.CORES["rosa_borda"],
+            border_width=1,
+            corner_radius=15,
+        )
         bloco.grid(row=linha, column=coluna, padx=8, pady=5, sticky="nsew")
-        ctk.CTkLabel(bloco, text=titulo, font=("Arial", 13, "bold"), text_color="#ba4b6e").pack(pady=(10, 2))
-        ctk.CTkLabel(bloco, text=valor, font=("Arial", 22, "bold"), text_color="#ff6b8b").pack(pady=2)
-        ctk.CTkLabel(bloco, text=estado, font=("Arial", 11), text_color="green").pack(pady=(0, 10))
+        ctk.CTkLabel(
+            bloco,
+            text=titulo,
+            font=("Segoe UI", 10, "bold"),
+            text_color=self.CORES["texto_sutil"],
+            wraplength=largura_texto,
+        ).pack(fill="x", padx=14, pady=(12, 3))
+        ctk.CTkLabel(
+            bloco,
+            text=valor,
+            font=("Segoe UI", 21, "bold"),
+            text_color=self.CORES["rosa_escuro"],
+            wraplength=largura_texto,
+        ).pack(anchor="w", padx=14)
+        ctk.CTkLabel(
+            bloco,
+            text=estado,
+            font=("Segoe UI", 9),
+            text_color=self.CORES["texto_sutil"],
+            wraplength=largura_texto,
+        ).pack(anchor="w", padx=14, pady=(2, 12))
 
     def carregar_monitoramento(self):
-        ctk.CTkLabel(self.painel_conteudo, text="Sinais Vitais (Sincronizado com Smartwatch)", font=("Arial", 20, "bold"), text_color="#ba4b6e").pack(pady=(20, 10))
- 
-        # Container grid para organizar os 4 blocos (2x2)
-        painel_grid = ctk.CTkFrame(self.painel_conteudo, fg_color="transparent")
-        painel_grid.pack(fill="x", padx=17)
- 
-        self.criar_bloco_vital(painel_grid, 0, 0, "❤️ Batimentos", "78 BPM", "Estado: Normal")
-        self.criar_bloco_vital(painel_grid, 0, 1, "🩺 Pressão Arterial", "110/70 mmHg", "Estado: Normal")
-        self.criar_bloco_vital(painel_grid, 1, 0, "💧 Oxigênio (SpO₂)", "98%", "Estado: Normal")
-        self.criar_bloco_vital(painel_grid, 1, 1, "🌡️ Temperatura", "36,6 °C", "Estado: Normal")
- 
-        painel_grid.columnconfigure(0, weight=1)
-        painel_grid.columnconfigure(1, weight=1)
- 
-        # --- HISTÓRICO (gráfico de linha dos batimentos) ---
-        card_grafico = ctk.CTkFrame(self.painel_conteudo, fg_color="#fff5f7", border_color="#fcd0df", border_width=1, corner_radius=12)
-        card_grafico.pack(fill="both", expand=True, padx=25, pady=(8, 20))
- 
+        registro = self.registros_clinicos[-1] if self.registros_clinicos else None
+        self.criar_cabecalho_pagina(
+            "Monitoramento",
+            (
+                "Sinais vitais registrados manualmente e armazenados no MySQL."
+                if registro
+                else "Os cartões e o histórico serão preenchidos após o primeiro "
+                "registro real."
+            ),
+        )
+        self.mostrar_aviso_demonstracao()
+
+        painel_grid = ctk.CTkFrame(
+            self.painel_conteudo,
+            fg_color="transparent",
+        )
+        painel_grid.pack(fill="x", padx=22)
+        colunas = 4 if self.master.winfo_width() >= 1500 else 2
+        for coluna in range(colunas):
+            painel_grid.columnconfigure(coluna, weight=1)
+
+        vitais = (
+            (
+                "💓 Frequência cardíaca",
+                f'{registro["bpm"]} BPM' if registro else "—",
+                "Valor registrado manualmente" if registro else "Sem registro real",
+            ),
+            (
+                "🩺 Pressão arterial",
+                (
+                    f'{registro["pa_sistolica"]}/'
+                    f'{registro["pa_diastolica"]} mmHg'
+                    if registro
+                    else "—"
+                ),
+                "Valor registrado manualmente" if registro else "Sem registro real",
+            ),
+            (
+                "🫁 Saturação de oxigênio",
+                f'{registro["spo2"]}%'
+                if registro
+                else "—",
+                "Valor registrado manualmente" if registro else "Sem registro real",
+            ),
+            (
+                "🌡️ Temperatura",
+                f'{str(registro["temperatura"]).replace(".", ",")} °C'
+                if registro
+                else "—",
+                "Valor registrado manualmente" if registro else "Sem registro real",
+            ),
+        )
+        for indice, (titulo, valor, estado) in enumerate(vitais):
+            self.criar_bloco_vital(
+                painel_grid,
+                indice // colunas,
+                indice % colunas,
+                titulo,
+                valor,
+                estado,
+            )
+
+        card_grafico = ctk.CTkFrame(
+            self.painel_conteudo,
+            fg_color=self.CORES["superficie"],
+            border_color=self.CORES["rosa_borda"],
+            border_width=1,
+            corner_radius=16,
+        )
+        card_grafico.pack(fill="both", expand=True, padx=30, pady=(8, 20))
         ctk.CTkLabel(
             card_grafico,
-            text="📈 Histórico de batimentos (últimos 7 dias)",
-            font=("Arial", 13, "bold"),
-            text_color="#ba4b6e",
-            anchor="w"
-        ).pack(fill="x", padx=15, pady=(10, 0))
- 
-        canvas = tk.Canvas(card_grafico, bg="#fff5f7", highlightthickness=0, height=120)
-        canvas.pack(fill="both", expand=True, padx=10, pady=(0, 10))
-        # Redesenha sempre que o tamanho do canvas mudar (inclui o primeiro desenho)
-        canvas.bind("<Configure>", lambda event: self.desenhar_grafico(canvas, self.HISTORICO_DIAS, self.HISTORICO_BPM))
- 
-    def desenhar_grafico(self, canvas, dias, valores):
-        """Desenha um gráfico de linha simples direto no Canvas (sem bibliotecas extras)"""
+            text="Histórico de pressão arterial",
+            font=("Segoe UI", 13, "bold"),
+            text_color=self.CORES["texto"],
+            anchor="w",
+        ).pack(fill="x", padx=17, pady=(13, 0))
+        ctk.CTkLabel(
+            card_grafico,
+            text=(
+                "Pressões sistólica e diastólica dos últimos registros reais."
+            ),
+            font=("Segoe UI", 10),
+            text_color=self.CORES["texto_sutil"],
+            anchor="w",
+        ).pack(fill="x", padx=17, pady=(2, 0))
+
+        canvas = tk.Canvas(
+            card_grafico,
+            bg=self.CORES["superficie"],
+            highlightthickness=0,
+            height=150,
+        )
+        canvas.pack(fill="both", expand=True, padx=12, pady=(4, 12))
+        historico = self.registros_clinicos[-7:]
+        canvas.bind(
+            "<Configure>",
+            lambda event: self.desenhar_grafico(canvas, historico),
+        )
+
+    def desenhar_grafico(self, canvas, historico):
+        """Desenha as curvas reais de pressão sistólica e diastólica."""
         canvas.delete("all")
         largura = canvas.winfo_width()
         altura = canvas.winfo_height()
-        if largura < 100 or altura < 60:
+        if largura < 120 or altura < 80:
             return
- 
-        margem_esq, margem_dir, margem_topo, margem_base = 38, 22, 18, 24
+
+        if not historico:
+            canvas.create_text(
+                largura / 2,
+                altura / 2,
+                text="Registre sinais vitais para visualizar o histórico.",
+                fill=self.CORES["texto_sutil"],
+                font=("Segoe UI", 10),
+                width=max(largura - 40, 100),
+            )
+            return
+
+        margem_esq, margem_dir, margem_topo, margem_base = 48, 22, 25, 30
         area_larg = largura - margem_esq - margem_dir
         area_alt = altura - margem_topo - margem_base
- 
-        minimo = min(valores) - 5
-        maximo = max(valores) + 5
- 
-        # Linhas de grade horizontais com os valores à esquerda
+        valores = [
+            valor
+            for item in historico
+            for valor in (item["pa_sistolica"], item["pa_diastolica"])
+        ]
+        minimo = min(valores) - 10
+        maximo = max(valores) + 10
+
         for i in range(4):
             y = margem_topo + area_alt * i / 3
             valor = maximo - (maximo - minimo) * i / 3
-            canvas.create_line(margem_esq, y, largura - margem_dir, y, fill="#fcd0df")
-            canvas.create_text(margem_esq - 6, y, text=f"{valor:.0f}", anchor="e", fill="gray", font=("Arial", 9))
- 
-        # Calcula a posição de cada ponto e escreve o dia embaixo
-        pontos = []
-        total = len(valores)
-        for i, (dia, valor) in enumerate(zip(dias, valores)):
-            x = margem_esq + area_larg * i / (total - 1)
-            y = margem_topo + area_alt * (maximo - valor) / (maximo - minimo)
-            pontos.append((x, y))
-            canvas.create_text(x, altura - margem_base / 2, text=dia, fill="gray", font=("Arial", 9))
- 
-        # Linha e bolinhas
-        coordenadas = [c for ponto in pontos for c in ponto]
-        canvas.create_line(*coordenadas, fill="#ff6b8b", width=3, smooth=True)
-        for x, y in pontos:
-            canvas.create_oval(x - 4, y - 4, x + 4, y + 4, fill="#ff6b8b", outline="white", width=2)
- 
-        # Destaca o último valor
-        ultimo_x, ultimo_y = pontos[-1]
-        canvas.create_text(ultimo_x, ultimo_y - 12, text=str(valores[-1]), fill="#ba4b6e", font=("Arial", 10, "bold"))
+            canvas.create_line(
+                margem_esq,
+                y,
+                largura - margem_dir,
+                y,
+                fill=self.CORES["grade"],
+                dash=(2, 4),
+            )
+            canvas.create_text(
+                margem_esq - 8,
+                y,
+                text=f"{valor:.0f}",
+                anchor="e",
+                fill=self.CORES["texto_sutil"],
+                font=("Segoe UI", 8),
+            )
+
+        pontos_sistolica = []
+        pontos_diastolica = []
+        total = len(historico)
+        dias = []
+        for indice, item in enumerate(historico):
+            data_hora = item.get("data_hora")
+            if isinstance(data_hora, datetime):
+                dia = data_hora.strftime("%d/%m")
+            elif isinstance(data_hora, date):
+                dia = data_hora.strftime("%d/%m")
+            else:
+                try:
+                    dia = datetime.fromisoformat(
+                        str(data_hora)
+                    ).strftime("%d/%m")
+                except ValueError:
+                    dia = "—"
+            dias.append(dia)
+            x = margem_esq + area_larg * indice / max(total - 1, 1)
+            y_sistolica = margem_topo + area_alt * (
+                maximo - item["pa_sistolica"]
+            ) / (maximo - minimo)
+            y_diastolica = margem_topo + area_alt * (
+                maximo - item["pa_diastolica"]
+            ) / (maximo - minimo)
+            pontos_sistolica.append((x, y_sistolica))
+            pontos_diastolica.append((x, y_diastolica))
+
+        for cor, pontos, legenda, posicao in (
+            (self.CORES["rosa"], pontos_sistolica, "Sistólica", 100),
+            ("#6b8eb0", pontos_diastolica, "Diastólica", 205),
+        ):
+            canvas.create_line(
+                posicao,
+                12,
+                posicao + 18,
+                12,
+                fill=cor,
+                width=3,
+            )
+            canvas.create_text(
+                posicao + 23,
+                12,
+                text=legenda,
+                anchor="w",
+                fill=self.CORES["texto_sutil"],
+                font=("Segoe UI", 8),
+            )
+            coordenadas = [
+                coordenada
+                for ponto in pontos
+                for coordenada in ponto
+            ]
+            if len(pontos) > 1:
+                canvas.create_line(
+                    *coordenadas,
+                    fill=cor,
+                    width=2,
+                    smooth=True,
+                    capstyle=tk.ROUND,
+                    joinstyle=tk.ROUND,
+                )
+            for x, y in pontos:
+                canvas.create_oval(
+                    x - 3,
+                    y - 3,
+                    x + 3,
+                    y + 3,
+                    fill=cor,
+                    outline=cor,
+                )
+
+        for indice, dia in enumerate(dias):
+            x = margem_esq + area_larg * indice / max(total - 1, 1)
+            canvas.create_text(
+                x,
+                altura - margem_base / 2,
+                text=dia,
+                fill=self.CORES["texto_sutil"],
+                font=("Segoe UI", 8),
+            )
  

@@ -1,126 +1,183 @@
 import customtkinter as ctk
 from tkinter import messagebox
-from PIL import Image, ImageChops
-import os
+import re
 
 import banco
+from ui_components import (
+    IconEntry,
+    PainelInstitucional,
+    PasswordField,
+    preparar_logo as _preparar_logo,
+)
+
+
+def email_valido(email):
+    """Verifica o formato básico de um endereço de e-mail."""
+    return re.fullmatch(r"[^@\s]+@(?:[^.@\s]+\.)+[^.@\s]+", email) is not None
 
 
 def preparar_logo(caminho, altura_desejada):
-    """Corta as margens em branco da imagem e devolve (imagem, largura, altura) na proporção certa"""
-    imagem = Image.open(caminho).convert("RGBA")
-    fundo = Image.new("RGBA", imagem.size, (255, 255, 255, 255))
-    fundo.alpha_composite(imagem)
-    imagem = fundo.convert("RGB")
-    diferenca = ImageChops.difference(imagem, Image.new("RGB", imagem.size, (255, 255, 255)))
-    caixa = diferenca.convert("L").point(lambda p: 255 if p > 15 else 0).getbbox()
-    if caixa:
-        imagem = imagem.crop(caixa)
-    proporcao = imagem.width / imagem.height
-    return imagem, int(altura_desejada * proporcao), altura_desejada
+    """Mantém a função disponível usando a implementação compartilhada."""
+    return _preparar_logo(caminho, altura_desejada)
 
 
 class TelaLogin:
     def __init__(self, master):
         self.master = master
 
-        # Cria o container principal ocupando toda a tela branca
         self.painel_principal = ctk.CTkFrame(
             self.master,
-            fg_color="white",
-            corner_radius=0
+            fg_color="#f7f8fb",
+            corner_radius=0,
         )
         self.painel_principal.pack(fill="both", expand=True)
-
-        # Cria um sub-container invisível no centro para segurar os componentes alinhados
-        self.conteudo_centro = ctk.CTkFrame(
-            self.painel_principal,
-            fg_color="white"
+        self.painel_principal.grid_rowconfigure(0, weight=1)
+        self.painel_principal.grid_columnconfigure(
+            0,
+            weight=4,
+            minsize=280,
         )
-        self.conteudo_centro.pack(expand=True)
+        self.painel_principal.grid_columnconfigure(
+            1,
+            weight=6,
+            minsize=430,
+        )
 
-        # --- CARREGAR A LOGO ---
-        caminho_atual = os.path.dirname(__file__)
-        caminho_foto = os.path.join(caminho_atual, "foto_login.png")
+        self.painel_institucional = PainelInstitucional(
+            self.painel_principal,
+            mensagem=(
+                "Um espaço de acolhimento e informação\n"
+                "para acompanhar cada etapa da gestação."
+            ),
+        )
+        self.painel_institucional.grid(row=0, column=0, sticky="nsew")
 
-        try:
-            # A altura da logo acompanha a altura da tela (entre 150 e 300 pixels)
-            altura_logo = min(max(int(self.master.winfo_screenheight() * 0.25), 150), 300)
-            imagem, largura, altura = preparar_logo(caminho_foto, altura_logo)
-            self.imagem_logo = ctk.CTkImage(light_image=imagem, dark_image=imagem, size=(largura, altura))
-            self.logo_label = ctk.CTkLabel(self.conteudo_centro, image=self.imagem_logo, text="")
-            self.logo_label.pack(pady=(0, 10))
-        except FileNotFoundError:
-            ctk.CTkLabel(self.conteudo_centro, text="[ FARMAR BABY ]", font=("Arial", 22, "bold"), text_color="#ba4b6e").pack(pady=(10, 10))
+        self.painel_formulario = ctk.CTkFrame(
+            self.painel_principal,
+            fg_color="#ffffff",
+            corner_radius=0,
+        )
+        self.painel_formulario.grid(row=0, column=1, sticky="nsew")
+        self.painel_formulario.grid_rowconfigure(0, weight=1)
+        self.painel_formulario.grid_columnconfigure(0, weight=1)
 
-        # --- SELETOR DE PERFIL (Gestante vs Profissional) ---
+        self.conteudo_centro = ctk.CTkFrame(
+            self.painel_formulario,
+            fg_color="transparent",
+            width=380,
+        )
+        self.conteudo_centro.grid(row=0, column=0, padx=30, pady=24)
+        self.conteudo_centro.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            self.conteudo_centro,
+            text="Bem-vinda de volta",
+            font=("Arial", 26, "bold"),
+            text_color="#243447",
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        ctk.CTkLabel(
+            self.conteudo_centro,
+            text="Entre com seus dados para continuar.",
+            font=("Arial", 13),
+            text_color="#667085",
+            anchor="w",
+        ).grid(row=1, column=0, sticky="ew", pady=(0, 22))
+
         self.perfil_selecionado = ctk.StringVar(value="Gestante")
-
         self.seletor_perfil = ctk.CTkSegmentedButton(
             self.conteudo_centro,
             values=["Gestante", "Profissional"],
             variable=self.perfil_selecionado,
-            selected_color="#ff6b8b",       # Rosa da marca para o botão ativo
+            selected_color="#ff6b8b",
             selected_hover_color="#e05372",
             font=("Arial", 13, "bold"),
-            width=280,
-            height=35
+            width=360,
+            height=40,
         )
-        self.seletor_perfil.pack(pady=(10, 15))
+        self.seletor_perfil.grid(
+            row=2,
+            column=0,
+            sticky="ew",
+            pady=(0, 22),
+        )
 
-        # --- CAMPOS DE ENTRADA ---
-        self.usuario = ctk.CTkEntry(
+        ctk.CTkLabel(
             self.conteudo_centro,
-            width=280,
-            height=42,
-            placeholder_text="Digite seu e-mail",
-            fg_color="#f8fafc",
-            border_color="#e2e8f0",
-            border_width=1
-        )
-        self.usuario.pack(pady=8)
-
-        self.senha = ctk.CTkEntry(
+            text="E-mail",
+            font=("Arial", 12, "bold"),
+            text_color="#344054",
+            anchor="w",
+        ).grid(row=3, column=0, sticky="ew", pady=(0, 7))
+        self.usuario = IconEntry(
             self.conteudo_centro,
-            width=280,
-            height=42,
-            placeholder_text="Digite sua senha",
-            show="*",
-            fg_color="#f8fafc",
-            border_color="#e2e8f0",
-            border_width=1
+            icon="envelope",
+            placeholder_text="voce@exemplo.com",
+            width=360,
+            height=50,
         )
-        self.senha.pack(pady=8)
+        self.usuario.grid(row=4, column=0, sticky="ew", pady=(0, 16))
 
-        # Apertar Enter em qualquer campo também faz o login
-        self.usuario.bind("<Return>", lambda event: self.validar_login())
-        self.senha.bind("<Return>", lambda event: self.validar_login())
+        ctk.CTkLabel(
+            self.conteudo_centro,
+            text="Senha",
+            font=("Arial", 12, "bold"),
+            text_color="#344054",
+            anchor="w",
+        ).grid(row=5, column=0, sticky="ew", pady=(0, 7))
+        self.senha = PasswordField(
+            self.conteudo_centro,
+            width=360,
+            height=50,
+        )
+        self.senha.grid(row=6, column=0, sticky="ew")
 
-        # --- BOTÃO ENTRAR ---
+        self.usuario.bind("<Return>", self._ao_pressionar_enter)
+        self.senha.bind("<Return>", self._ao_pressionar_enter)
+
         self.botao_entrar = ctk.CTkButton(
             self.conteudo_centro,
-            width=280,
-            height=45,
+            height=48,
             text="Entrar",
-            font=("Arial", 16, "bold"),
-            fg_color="#ff6b8b",
-            hover_color="#e05372",
-            corner_radius=8,
-            command=self.validar_login
+            font=("Arial", 15, "bold"),
+            fg_color="#c65378",
+            hover_color="#a94365",
+            corner_radius=12,
+            command=self.validar_login,
         )
-        self.botao_entrar.pack(pady=(20, 15))
+        self.botao_entrar.grid(
+            row=7,
+            column=0,
+            sticky="ew",
+            pady=(24, 12),
+        )
 
-        # --- LINK PARA O CADASTRO ---
         self.link_cadastro = ctk.CTkButton(
             self.conteudo_centro,
-            text="Ainda não tem uma conta? Cadastre-se",
-            font=("Arial", 12, "underline"),
+            text="Ainda não tem uma conta?  Criar cadastro",
+            font=("Arial", 12, "bold"),
             fg_color="transparent",
-            text_color="#ba4b6e",
-            hover_color="#feebf1",
-            command=self.master.abrir_cadastro
+            text_color="#a94365",
+            hover_color="#fbeef3",
+            command=self.master.abrir_cadastro,
         )
-        self.link_cadastro.pack(pady=5)
+        self.link_cadastro.grid(row=8, column=0, pady=(0, 10))
+
+        ctk.CTkLabel(
+            self.conteudo_centro,
+            text="Farmar Baby  •  Cuidado e informação",
+            font=("Arial", 10),
+            text_color="#98a2b3",
+        ).grid(row=9, column=0, pady=(4, 0))
+
+        self._focus_after_id = self.master.after(100, self.usuario.focus_set)
+
+    def alternar_visibilidade_senha(self):
+        self.senha.toggle_visibility()
+
+    def _ao_pressionar_enter(self, _event):
+        self.validar_login()
+        return "break"
 
     def validar_login(self):
         email = self.usuario.get().strip()
@@ -128,25 +185,37 @@ class TelaLogin:
         tipo_perfil = self.perfil_selecionado.get().lower()  # "gestante" ou "profissional"
 
         if not email or not senha_digitada:
-            messagebox.showerror("Erro de Acesso", "Preencha o e-mail e a senha.")
+            messagebox.showerror(
+                "Dados incompletos",
+                "Informe seu e-mail e sua senha para entrar.",
+            )
             return
 
-        # Acesso de TESTE (para apresentação): admin / 1234 abre o painel do perfil escolhido
-        if email == "admin" and senha_digitada == "1234":
-            if tipo_perfil == "gestante":
-                self.master.abrir_dashboard()
-            else:
-                self.master.abrir_dashboard_profissional()
+        if not email_valido(email):
+            messagebox.showerror(
+                "E-mail inválido",
+                "Digite um endereço de e-mail válido.",
+            )
             return
 
         # Confere no banco de dados (e-mail, senha e perfil escolhido)
-        usuario = banco.validar_login(email, senha_digitada, tipo_perfil)
+        try:
+            usuario = banco.validar_login(email, senha_digitada, tipo_perfil)
+        except banco.ErroBanco:
+            messagebox.showerror(
+                "Falha no acesso",
+                "Não foi possível acessar os dados. Tente novamente.",
+            )
+            return
 
         if usuario is None:
-            messagebox.showerror("Erro de Acesso", "E-mail, senha ou perfil incorretos!")
+            messagebox.showerror(
+                "Não foi possível entrar",
+                "Confira seu e-mail, sua senha e o perfil selecionado.",
+            )
             return
 
         if usuario["tipo"] == "gestante":
             self.master.abrir_dashboard(usuario)
         else:
-            self.master.abrir_dashboard_profissional()
+            self.master.abrir_dashboard_profissional(usuario)

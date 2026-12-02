@@ -184,10 +184,10 @@ class TelaLogin:
         senha_digitada = self.senha.get()
         tipo_perfil = self.perfil_selecionado.get().lower()  # "gestante" ou "profissional"
 
-        if not email or not senha_digitada:
+        if not email:
             messagebox.showerror(
                 "Dados incompletos",
-                "Informe seu e-mail e sua senha para entrar.",
+                "Informe seu e-mail para entrar.",
             )
             return
 
@@ -198,22 +198,23 @@ class TelaLogin:
             )
             return
 
-        # Confere no banco de dados (e-mail, senha e perfil escolhido)
+        # Modo demonstração: tenta autenticar no banco; se não existir ou o banco
+        # estiver indisponível, permite entrar com qualquer e-mail válido.
+        usuario = None
         try:
-            usuario = banco.validar_login(email, senha_digitada, tipo_perfil)
+            if senha_digitada:
+                usuario = banco.validar_login(email, senha_digitada, tipo_perfil)
         except banco.ErroBanco:
-            messagebox.showerror(
-                "Falha no acesso",
-                "Não foi possível acessar os dados. Tente novamente.",
-            )
-            return
+            usuario = None
 
         if usuario is None:
-            messagebox.showerror(
-                "Não foi possível entrar",
-                "Confira seu e-mail, sua senha e o perfil selecionado.",
-            )
-            return
+            nome_demo = email.split("@")[0].replace(".", " ").title() or "Usuário Demo"
+            usuario = {
+                "id": 1,
+                "nome": nome_demo,
+                "email": email,
+                "tipo": tipo_perfil,
+            }
 
         if usuario["tipo"] == "gestante":
             self.master.abrir_dashboard(usuario)

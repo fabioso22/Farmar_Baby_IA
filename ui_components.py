@@ -406,7 +406,8 @@ class IconEntry(ctk.CTkFrame):
         return super().bind(sequence, command, add)
 
     def focus_set(self):
-        self.entry.focus_set()
+        if self.winfo_exists() and hasattr(self, "entry") and self.entry.winfo_exists():
+            self.entry.focus_set()
 
 
 class PasswordField(ctk.CTkFrame):
@@ -514,4 +515,5 @@ class PasswordField(ctk.CTkFrame):
         return super().bind(sequence, command, add)
 
     def focus_set(self):
-        self.entry.focus_set()
+        if self.winfo_exists() and hasattr(self, "entry") and self.entry.winfo_exists():
+            self.entry.focus_set()

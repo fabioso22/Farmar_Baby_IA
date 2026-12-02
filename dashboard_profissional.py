@@ -6,6 +6,7 @@ from tkinter import messagebox
 import mysql.connector
 
 from config_database import DatabaseConnectionError
+from dados_sqlite import carregar_painel_profissional_sqlite
 from repositorio_clinico import ErroPersistenciaClinica, RepositorioClinico
 from ui_components import IconEntry, Sidebar, aplicar_mascara_digitos
 
@@ -13,15 +14,15 @@ from ui_components import IconEntry, Sidebar, aplicar_mascara_digitos
 class TelaDashboardProfissional:
     logger = logging.getLogger(__name__)
 
-    COR_MENU = "#f8eaf0"
-    COR_MENU_HOVER = "#fbe7ef"
+    COR_MENU = "#fdf2f6"
+    COR_MENU_HOVER = "#fce7f0"
     COR_ATIVO = "#d7658a"
     COR_TEXTO_MENU = "#624b57"
-    COR_FUNDO = "#f7fafc"
-    COR_CARD = "white"
+    COR_FUNDO = "#f8fafc"
+    COR_CARD = "#ffffff"
     COR_BORDA = "#e2e8f0"
-    COR_TITULO = "#284b67"
-    COR_TEXTO = "#4a5568"
+    COR_TITULO = "#1e3a5f"
+    COR_TEXTO = "#475569"
     COR_ALERTA = "#c53030"
     COR_ALERTA_FUNDO = "#fff5f5"
     COR_OK = "#2f855a"
@@ -131,21 +132,17 @@ class TelaDashboardProfissional:
             self.locais = self.repositorio.listar_locais()
             self.erro_dados = None
         except (DatabaseConnectionError, mysql.connector.Error) as erro:
-            self.logger.error(
-                "Falha ao carregar painel profissional: tipo=%s mysql_errno=%s "
-                "sqlstate=%s",
+            self.logger.warning(
+                "MySQL indisponível (%s); carregando dados locais do SQLite.",
                 type(erro).__name__,
-                getattr(erro, "errno", None),
-                getattr(erro, "sqlstate", None),
             )
-            self.erro_dados = (
-                "Não foi possível carregar os dados do MySQL. "
-                "Verifique a conexão e tente novamente."
-            )
-            self.PACIENTES = []
-            self.consultas = []
-            self.alertas = []
-            self.locais = []
+            (
+                self.PACIENTES,
+                self.consultas,
+                self.alertas,
+                self.locais,
+            ) = carregar_painel_profissional_sqlite()
+            self.erro_dados = None
 
     @staticmethod
     def formatar_data(data_iso):

@@ -6,6 +6,11 @@ import os
 import customtkinter as ctk
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 
+import theme
+from theme import GradientFrame, card_flutuante
+
+theme.instalar_tema()
+
 
 _ICON_GLYPHS = {
     "envelope": "\uf0e0",
@@ -95,7 +100,7 @@ class PainelInstitucional(ctk.CTkFrame):
     """Painel de marca compartilhado pelas telas de acesso e cadastro."""
 
     def __init__(self, master, mensagem):
-        super().__init__(master, fg_color="#f8eaf0", corner_radius=0)
+        super().__init__(master, fg_color=theme.SUPERFICIE, corner_radius=0)
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
@@ -106,8 +111,8 @@ class PainelInstitucional(ctk.CTkFrame):
         ctk.CTkLabel(
             conteudo,
             text="CUIDADO QUE ACOLHE",
-            font=("Arial", 10, "bold"),
-            text_color="#9e536c",
+            font=("Segoe UI", 10, "bold"),
+            text_color=theme.MARCA,
         ).pack(pady=(0, 14))
 
         altura_logo = min(
@@ -144,18 +149,50 @@ class PainelInstitucional(ctk.CTkFrame):
         ctk.CTkLabel(
             conteudo,
             text="Cuidando de quem\ngera o futuro.",
-            font=("Arial", 21, "bold"),
-            text_color="#284b67",
+            font=("Segoe UI", 22, "bold"),
+            text_color=theme.TEXTO,
             justify="center",
         ).pack(pady=(4, 8))
         ctk.CTkLabel(
             conteudo,
             text=mensagem,
-            font=("Arial", 12),
-            text_color="#66758a",
+            font=("Segoe UI", 13),
+            text_color=theme.TEXTO_SUTIL,
             justify="center",
             wraplength=310,
         ).pack()
+
+
+def montar_layout_acesso(master, mensagem):
+    """Layout das telas de acesso: fundo off-white em degradê e um único
+    card branco centralizado (≈86% da janela) com marca e formulário.
+
+    Retorna ``(painel_principal, painel_institucional, painel_formulario)``.
+    """
+    painel_principal = GradientFrame(master)
+    painel_principal.pack(fill="both", expand=True)
+
+    card = card_flutuante(painel_principal, relwidth=0.86, relheight=0.86)
+    card.grid_rowconfigure(0, weight=1)
+    card.grid_columnconfigure(0, weight=4, minsize=260)
+    card.grid_columnconfigure(2, weight=6, minsize=400)
+
+    painel_institucional = PainelInstitucional(card, mensagem=mensagem)
+    painel_institucional.grid(
+        row=0, column=0, sticky="nsew", padx=(24, 0), pady=24
+    )
+    ctk.CTkFrame(card, width=1, fg_color=theme.BORDA, corner_radius=0).grid(
+        row=0, column=1, sticky="ns", pady=48
+    )
+    painel_formulario = ctk.CTkFrame(
+        card, fg_color=theme.SUPERFICIE, corner_radius=0
+    )
+    painel_formulario.grid(
+        row=0, column=2, sticky="nsew", padx=(0, 24), pady=24
+    )
+    painel_formulario.grid_rowconfigure(0, weight=1)
+    painel_formulario.grid_columnconfigure(0, weight=1)
+    return painel_principal, painel_institucional, painel_formulario
 
 
 class Sidebar(ctk.CTkFrame):
@@ -174,7 +211,9 @@ class Sidebar(ctk.CTkFrame):
         super().__init__(
             master,
             width=238,
-            fg_color="#f8eaf0",
+            fg_color=theme.SUPERFICIE,
+            border_color=theme.BORDA,
+            border_width=1,
             corner_radius=0,
         )
         self.pack_propagate(False)
@@ -211,14 +250,14 @@ class Sidebar(ctk.CTkFrame):
         ctk.CTkLabel(
             marca,
             text="Cuidado que acolhe",
-            font=("Arial", 11),
-            text_color="#66758a",
+            font=("Segoe UI", 11),
+            text_color=theme.TEXTO_SUTIL,
             anchor="w",
         ).pack(fill="x")
         ctk.CTkFrame(
             self,
             height=1,
-            fg_color="#ead8df",
+            fg_color=theme.BORDA,
         ).pack(fill="x", padx=18, pady=(0, 16))
 
         navegacao = ctk.CTkFrame(self, fg_color="transparent")
@@ -231,11 +270,10 @@ class Sidebar(ctk.CTkFrame):
                 compound="left",
                 anchor="w",
                 height=42,
-                font=("Arial", 12, "bold"),
+                font=("Segoe UI", 12, "bold"),
                 fg_color="transparent",
-                text_color="#624b57",
+                text_color=theme.TEXTO_SECUNDARIO,
                 hover_color=hover_color,
-                corner_radius=10,
                 command=comando,
             )
             botao.pack(fill="x", pady=3)
@@ -243,16 +281,16 @@ class Sidebar(ctk.CTkFrame):
 
         perfil_box = ctk.CTkFrame(
             self,
-            fg_color="#ffffff",
-            border_color="#ead8df",
+            fg_color=theme.FUNDO_TOPO,
+            border_color=theme.BORDA,
             border_width=1,
-            corner_radius=12,
+            corner_radius=14,
         )
         self.nome_label = ctk.CTkLabel(
             perfil_box,
             text=(nome_usuario or "Usuário"),
-            font=("Arial", 12, "bold"),
-            text_color="#284b67",
+            font=("Segoe UI", 12, "bold"),
+            text_color=theme.TEXTO,
             anchor="w",
             wraplength=176,
         )
@@ -260,8 +298,8 @@ class Sidebar(ctk.CTkFrame):
         self.perfil_label = ctk.CTkLabel(
             perfil_box,
             text=perfil,
-            font=("Arial", 10),
-            text_color="#7b8493",
+            font=("Segoe UI", 10),
+            text_color=theme.TEXTO_SUTIL,
             anchor="w",
         )
         self.perfil_label.pack(fill="x", padx=12, pady=(0, 10))
@@ -273,11 +311,10 @@ class Sidebar(ctk.CTkFrame):
             compound="left",
             anchor="w",
             height=40,
-            font=("Arial", 12, "bold"),
+            font=("Segoe UI", 12, "bold"),
             fg_color="transparent",
-            text_color="#624b57",
+            text_color=theme.TEXTO_SECUNDARIO,
             hover_color=hover_color,
-            corner_radius=10,
             command=comando_sair,
         )
         self.btn_sair.pack(side="bottom", fill="x", padx=12, pady=(0, 18))
@@ -289,7 +326,7 @@ class Sidebar(ctk.CTkFrame):
             ativo = nome == chave
             botao.configure(
                 fg_color=self.accent_color if ativo else "transparent",
-                text_color="white" if ativo else "#624b57",
+                text_color="white" if ativo else theme.TEXTO_SECUNDARIO,
             )
 
 
@@ -352,10 +389,10 @@ class IconEntry(ctk.CTkFrame):
             master,
             width=width,
             height=height,
-            fg_color="#ffffff",
-            border_color="#d0d5dd",
+            fg_color=theme.SUPERFICIE,
+            border_color=theme.BORDA,
             border_width=1,
-            corner_radius=12,
+            corner_radius=theme.RAIO_CAMPO,
         )
         self.grid_propagate(False)
         self.grid_columnconfigure(1, weight=1)
@@ -373,8 +410,8 @@ class IconEntry(ctk.CTkFrame):
             border_width=0,
             corner_radius=0,
             fg_color="transparent",
-            text_color="#263445",
-            placeholder_text_color="#98a2b3",
+            text_color=theme.TEXTO,
+            placeholder_text_color=theme.TEXTO_PLACEHOLDER,
             **entry_options,
         )
         self.entry.grid(row=0, column=1, sticky="nsew", padx=(0, 12))
@@ -385,7 +422,7 @@ class IconEntry(ctk.CTkFrame):
         self.configure(border_color="#d7658a", border_width=2)
 
     def _focus_out(self, _event):
-        self.configure(border_color="#d0d5dd", border_width=1)
+        self.configure(border_color=theme.BORDA, border_width=1)
 
     def get(self):
         return self.entry.get()
@@ -424,10 +461,10 @@ class PasswordField(ctk.CTkFrame):
             master,
             width=width,
             height=height,
-            fg_color="#ffffff",
-            border_color="#d0d5dd",
+            fg_color=theme.SUPERFICIE,
+            border_color=theme.BORDA,
             border_width=1,
-            corner_radius=12,
+            corner_radius=theme.RAIO_CAMPO,
         )
         self.grid_propagate(False)
         self.grid_columnconfigure(1, weight=1)
@@ -449,8 +486,8 @@ class PasswordField(ctk.CTkFrame):
             border_width=0,
             corner_radius=0,
             fg_color="transparent",
-            text_color="#263445",
-            placeholder_text_color="#98a2b3",
+            text_color=theme.TEXTO,
+            placeholder_text_color=theme.TEXTO_PLACEHOLDER,
         )
         self.entry.grid(row=0, column=1, sticky="nsew")
         self.eye_button = ctk.CTkButton(
@@ -500,7 +537,7 @@ class PasswordField(ctk.CTkFrame):
         self.configure(border_color="#d7658a", border_width=2)
 
     def _focus_out(self, _event):
-        self.configure(border_color="#d0d5dd", border_width=1)
+        self.configure(border_color=theme.BORDA, border_width=1)
 
     def get(self):
         return self.entry.get()

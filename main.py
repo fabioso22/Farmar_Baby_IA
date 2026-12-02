@@ -1,5 +1,9 @@
 import customtkinter as ctk
 
+import theme
+
+theme.instalar_tema()
+
 
 class App(ctk.CTk):
     def __init__(self):

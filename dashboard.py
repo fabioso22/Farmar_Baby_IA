@@ -9,21 +9,22 @@ import mysql.connector
 from config_database import DatabaseConnectionError
 from repositorio_clinico import ErroPersistenciaClinica, RepositorioClinico
 from ui_components import Sidebar
+import theme
 
 
 class TelaDashboard:
     logger = logging.getLogger(__name__)
 
     CORES = {
-        "fundo": "#f7f8fb",
-        "superficie": "#ffffff",
+        "fundo": theme.FUNDO,
+        "superficie": theme.SUPERFICIE,
         "rosa_claro": "#fff3f7",
-        "rosa_borda": "#f3d9e3",
+        "rosa_borda": theme.BORDA,
         "rosa": "#d7658a",
         "rosa_escuro": "#a94e70",
-        "texto": "#293447",
-        "texto_sutil": "#748094",
-        "grade": "#e9edf3",
+        "texto": theme.TEXTO,
+        "texto_sutil": theme.TEXTO_SUTIL,
+        "grade": theme.BORDA,
     }
 
     # Respostas prontas do Assistente IA (palavra-chave -> resposta)
@@ -150,11 +151,7 @@ class TelaDashboard:
         self.erro_dados = None
         self.carregar_dados_clinicos()
 
-        self.container_geral = ctk.CTkFrame(
-            self.master,
-            fg_color=self.CORES["fundo"],
-            corner_radius=0,
-        )
+        self.container_geral = theme.GradientFrame(self.master)
         self.container_geral.pack(fill="both", expand=True)
 
         nome_usuario = (
@@ -193,11 +190,7 @@ class TelaDashboard:
         self.btn_monitoramento = self.sidebar.buttons["monitoramento"]
         self.btn_sair = self.sidebar.btn_sair
 
-        self.painel_conteudo = ctk.CTkFrame(
-            self.container_geral,
-            fg_color=self.CORES["fundo"],
-            corner_radius=0,
-        )
+        self.painel_conteudo = theme.GradientFrame(self.container_geral)
         self.painel_conteudo.pack(side="right", fill="both", expand=True)
 
         self.mudar_aba("inicio")
@@ -597,7 +590,7 @@ class TelaDashboard:
         pos_y = max((janela.winfo_screenheight() - altura) // 2, 0)
         janela.geometry(f"{largura}x{altura}+{pos_x}+{pos_y}")
         janela.minsize(min(largura, 360), min(altura, 420))
-        janela.configure(fg_color=self.CORES["fundo"])
+        theme.aplicar_fundo_degrade(janela)
         janela.transient(self.master)
         janela.grab_set()
 

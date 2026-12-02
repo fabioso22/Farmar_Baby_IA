@@ -15,7 +15,9 @@ from ui_components import (
     PainelInstitucional,
     PasswordField,
     aplicar_mascara_digitos,
+    montar_layout_acesso,
 )
+import theme
 
 
 CODIGO_PROFISSIONAL_PADRAO = "FARMAR-PRO-2026"
@@ -28,34 +30,18 @@ class TelaCadastro:
         # Guarda o modelo de dados e a janela principal para navegação e persistência.
         self.master = master
 
-        # O layout principal usa dois painéis: marca institucional e formulário.
-        self.painel_principal = ctk.CTkFrame(
-            self.master,
-            fg_color="#f7f8fb",
-            corner_radius=0,
-        )
-        self.painel_principal.pack(fill="both", expand=True)
-        self.painel_principal.grid_rowconfigure(0, weight=1)
-        self.painel_principal.grid_columnconfigure(0, weight=4, minsize=280)
-        self.painel_principal.grid_columnconfigure(1, weight=6, minsize=430)
-
-        self.painel_institucional = PainelInstitucional(
+        # Fundo off-white em degradê com um único card central (marca + formulário).
+        (
             self.painel_principal,
+            self.painel_institucional,
+            self.painel_formulario,
+        ) = montar_layout_acesso(
+            self.master,
             mensagem=(
                 "Comece seu acompanhamento pré-natal em um espaço "
                 "feito para acolher e informar."
             ),
         )
-        self.painel_institucional.grid(row=0, column=0, sticky="nsew")
-
-        self.painel_formulario = ctk.CTkFrame(
-            self.painel_principal,
-            fg_color="#ffffff",
-            corner_radius=0,
-        )
-        self.painel_formulario.grid(row=0, column=1, sticky="nsew")
-        self.painel_formulario.grid_rowconfigure(0, weight=1)
-        self.painel_formulario.grid_columnconfigure(0, weight=1)
 
         self.rolagem_formulario = ctk.CTkScrollableFrame(
             self.painel_formulario,
@@ -77,31 +63,31 @@ class TelaCadastro:
         ctk.CTkLabel(
             self.conteudo_centro,
             text="Crie sua conta",
-            font=("Arial", 26, "bold"),
-            text_color="#243447",
+            font=("Segoe UI", 28, "bold"),
+            text_color=theme.TEXTO,
             anchor="w",
         ).grid(row=0, column=0, sticky="ew", pady=(0, 4))
         ctk.CTkLabel(
             self.conteudo_centro,
             text="Preencha seus dados para começar.",
-            font=("Arial", 13),
-            text_color="#667085",
+            font=("Segoe UI", 13),
+            text_color=theme.TEXTO_SUTIL,
             anchor="w",
-        ).grid(row=1, column=0, sticky="ew", pady=(0, 18))
+        ).grid(row=1, column=0, sticky="ew", pady=(0, 22))
 
         # O perfil selecionado determina quais campos e regras serão aplicados.
         self.perfil_selecionado = ctk.StringVar(value="gestante")
         ctk.CTkLabel(
             self.conteudo_centro,
             text="Perfil da conta",
-            font=("Arial", 12, "bold"),
-            text_color="#344054",
+            font=("Segoe UI", 12, "bold"),
+            text_color=theme.TEXTO_SECUNDARIO,
             anchor="w",
         ).grid(row=2, column=0, sticky="ew", pady=(0, 7))
         seletor_perfil = ctk.CTkFrame(
             self.conteudo_centro,
-            fg_color="#f8fafc",
-            corner_radius=10,
+            fg_color=theme.FUNDO_BASE,
+            corner_radius=theme.RAIO_PILULA,
         )
         seletor_perfil.grid(row=3, column=0, sticky="ew", pady=(0, 2))
         seletor_perfil.grid_columnconfigure(0, weight=1)
@@ -110,9 +96,7 @@ class TelaCadastro:
             seletor_perfil,
             text="Gestante",
             height=38,
-            fg_color="#ff6b8b",
-            hover_color="#e05372",
-            corner_radius=8,
+            fg_color=theme.MARCA_CLARA,
             command=lambda: self.selecionar_perfil("gestante"),
         )
         self.botao_perfil_gestante.grid(
@@ -126,9 +110,9 @@ class TelaCadastro:
             seletor_perfil,
             text="Profissional",
             height=38,
-            fg_color="#e9edf2",
-            text_color="#98a2b3",
-            corner_radius=8,
+            fg_color=theme.FUNDO_BASE,
+            hover_color=theme.BORDA,
+            text_color=theme.TEXTO_SUTIL,
             command=lambda: self.selecionar_perfil("profissional"),
         )
         self.botao_perfil_profissional.grid(
@@ -141,8 +125,8 @@ class TelaCadastro:
         ctk.CTkLabel(
             self.conteudo_centro,
             text="Profissionais precisam de um código de convite válido.",
-            font=("Arial", 10),
-            text_color="#7b8493",
+            font=("Segoe UI", 10),
+            text_color=theme.TEXTO_SUTIL,
             anchor="w",
         ).grid(row=4, column=0, sticky="ew", pady=(0, 13))
 
@@ -161,8 +145,8 @@ class TelaCadastro:
         ctk.CTkLabel(
             self.campo_autorizacao,
             text="Código de autorização",
-            font=("Arial", 12, "bold"),
-            text_color="#344054",
+            font=("Segoe UI", 12, "bold"),
+            text_color=theme.TEXTO_SECUNDARIO,
             anchor="w",
         ).grid(row=0, column=0, sticky="ew", pady=(0, 6))
         self.codigo_autorizacao = IconEntry(
@@ -221,10 +205,10 @@ class TelaCadastro:
         self.termos = ctk.CTkCheckBox(
             self.conteudo_centro,
             text="Li e aceito os Termos de Uso e Política de Privacidade",
-            font=("Arial", 11),
-            text_color="#667085",
-            fg_color="#ff6b8b",
-            hover_color="#e05372",
+            font=("Segoe UI", 11),
+            text_color=theme.TEXTO_SUTIL,
+            fg_color=theme.MARCA_CLARA,
+            hover_color=theme.MARCA,
         )
         self.termos.grid(
             row=18,
@@ -237,10 +221,8 @@ class TelaCadastro:
             self.conteudo_centro,
             height=48,
             text="Criar conta",
-            font=("Arial", 15, "bold"),
-            fg_color="#c65378",
-            hover_color="#a94365",
-            corner_radius=12,
+            font=("Segoe UI", 15, "bold"),
+            fg_color=theme.MARCA,
             command=self.executar_cadastro,
         )
         self.botao_cadastrar.grid(
@@ -253,10 +235,10 @@ class TelaCadastro:
         self.link_login = ctk.CTkButton(
             self.conteudo_centro,
             text="Já tem uma conta?  Entrar",
-            font=("Arial", 12, "bold"),
+            font=("Segoe UI", 12, "bold"),
             fg_color="transparent",
-            text_color="#a94365",
-            hover_color="#fbeef3",
+            text_color=theme.MARCA,
+            hover_color=theme.MARCA_SUAVE,
             command=self.master.abrir_login,
         )
         self.link_login.grid(row=20, column=0, pady=(0, 12))
@@ -271,12 +253,12 @@ class TelaCadastro:
         self.perfil_selecionado.set(tipo)
         profissional_selecionado = tipo == "profissional"
         self.botao_perfil_profissional.configure(
-            fg_color="#ff6b8b" if profissional_selecionado else "#e9edf2",
-            text_color="white" if profissional_selecionado else "#667085",
+            fg_color=theme.MARCA_CLARA if profissional_selecionado else theme.FUNDO_BASE,
+            text_color="white" if profissional_selecionado else theme.TEXTO_SUTIL,
         )
         self.botao_perfil_gestante.configure(
-            fg_color="#e9edf2" if profissional_selecionado else "#ff6b8b",
-            text_color="#667085" if profissional_selecionado else "white",
+            fg_color=theme.FUNDO_BASE if profissional_selecionado else theme.MARCA_CLARA,
+            text_color=theme.TEXTO_SUTIL if profissional_selecionado else "white",
         )
         if profissional_selecionado:
             self.campo_autorizacao.grid()
@@ -288,8 +270,8 @@ class TelaCadastro:
         ctk.CTkLabel(
             self.conteudo_centro,
             text=rotulo,
-            font=("Arial", 12, "bold"),
-            text_color="#344054",
+            font=("Segoe UI", 12, "bold"),
+            text_color=theme.TEXTO_SECUNDARIO,
             anchor="w",
         ).grid(row=linha, column=0, sticky="ew", pady=(0, 6))
         campo = IconEntry(
@@ -306,8 +288,8 @@ class TelaCadastro:
         ctk.CTkLabel(
             self.conteudo_centro,
             text=rotulo,
-            font=("Arial", 12, "bold"),
-            text_color="#344054",
+            font=("Segoe UI", 12, "bold"),
+            text_color=theme.TEXTO_SECUNDARIO,
             anchor="w",
         ).grid(row=linha, column=0, sticky="ew", pady=(0, 6))
         campo = PasswordField(
